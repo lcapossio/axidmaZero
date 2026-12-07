@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+# Author: Leonardo Capossio - bard0 design - hello@bard0.com
+# Copyright (c) 2026 Leonardo Capossio
+# axidmaZero - lite dmaengine provider (out of tree; see Makefile)
+AXDZ_ROOT := $(src)/../../..
+ccflags-y += -I$(src) -I$(AXDZ_ROOT)/sw/baremetal/include -I$(AXDZ_ROOT)/build/linux_gen \
+	-DAXDZ_PLATFORM_HEADER='"axdz_linux_platform.h"'
+obj-m += axidmazero-lite.o
+axidmazero-lite-y := axidmazero_lite_dma.o axidmazero_lite_core.o

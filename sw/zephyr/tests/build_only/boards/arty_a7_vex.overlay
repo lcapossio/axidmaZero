@@ -1,0 +1,19 @@
+/* Author: Leonardo Capossio - bard0 design - hello@bard0.com */
+/* Copyright (c) 2026 Leonardo Capossio */
+/*
+ * axidmaZero - the lite core where the Arty VexRiscv shell has its AXI DMA
+ * SPDX-License-Identifier: Apache-2.0
+ */
+/ {
+	soc {
+		dma_lite0: dma@41e00000 {
+			compatible = "bard0,axidmazero-lite";
+			status = "okay";
+			reg = <0x41e00000 0x10000>;
+			interrupt-parent = <&intc0>;
+			interrupts = <2 2>;
+			#dma-cells = <1>;
+			dma-channels = <2>;
+		};
+	};
+};

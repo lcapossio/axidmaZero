@@ -1,0 +1,41 @@
+# axidmaZero - lite core device tree binding
+# Author: Leonardo Capossio - bard0 design - hello@bard0.com
+# Copyright (c) 2026 Leonardo Capossio
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  axidmaZero lite DMA (docs/abi_lite.md): channel 0 TX (memory to
+  stream), channel 1 RX (stream to memory), one interrupt for both.
+
+  Example:
+    dma0: dma@44a00000 {
+        compatible = "bard0,axidmazero-lite";
+        reg = <0x44a00000 0x10000>;
+        interrupts = <3 0>;
+        #dma-cells = <1>;
+        dma-channels = <2>;
+    };
+
+compatible: "bard0,axidmazero-lite"
+
+include: dma-controller.yaml
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+    description: The core's one interrupt line (both channels)
+
+  memory-region:
+    type: phandle
+    description: |
+      Optional region (zephyr,memory-region) for the descriptor rings,
+      e.g. an uncached window
+
+  "#dma-cells":
+    const: 1
+
+dma-cells:
+  - channel

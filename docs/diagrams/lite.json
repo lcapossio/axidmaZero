@@ -1,0 +1,212 @@
+{
+  "title": "axidmaZero Lite datapath",
+  "top": "axidmaz_lite_core",
+  "theme": "dark",
+  "legend": false,
+  "grid": {
+    "cell_w": 189,
+    "cell_h": 62,
+    "gutter_x": 132,
+    "gutter_y": 59,
+    "margin": 32
+  },
+  "domains": {
+    "clk": {
+      "color": "#273B58",
+      "border": "#8AB6EB"
+    }
+  },
+  "groups": {
+    "core": {
+      "label": "axidmaz_lite_core"
+    }
+  },
+  "blocks": [
+    {
+      "id": "memory",
+      "label": "System memory",
+      "sublabel": "Descriptors + payload",
+      "row": 1,
+      "col": 0,
+      "external": true,
+      "side": "left"
+    },
+    {
+      "id": "memory_if",
+      "label": "Merged AXI master",
+      "sublabel": "Read / write",
+      "row": 1,
+      "col": 1,
+      "domain": "clk",
+      "group": "core"
+    },
+    {
+      "id": "tx",
+      "label": "TX channel",
+      "sublabel": "Packet buffer + stream TX",
+      "row": 0,
+      "col": 2,
+      "domain": "clk",
+      "group": "core"
+    },
+    {
+      "id": "control",
+      "label": "Channel control",
+      "sublabel": "Registers + interrupts",
+      "row": 1,
+      "col": 2,
+      "domain": "clk",
+      "group": "core"
+    },
+    {
+      "id": "rx",
+      "label": "RX channel",
+      "sublabel": "Stream RX + payload writes",
+      "row": 2,
+      "col": 2,
+      "domain": "clk",
+      "group": "core"
+    },
+    {
+      "id": "sink",
+      "label": "TX stream sink",
+      "sublabel": "",
+      "row": 0,
+      "col": 3,
+      "external": true,
+      "side": "right"
+    },
+    {
+      "id": "host",
+      "label": "Host software",
+      "sublabel": "",
+      "row": 1,
+      "col": 3,
+      "external": true,
+      "side": "right"
+    },
+    {
+      "id": "source",
+      "label": "RX stream source",
+      "sublabel": "",
+      "row": 2,
+      "col": 3,
+      "external": true,
+      "side": "right"
+    }
+  ],
+  "edges": [
+    {
+      "from": "host",
+      "to": "control",
+      "kind": "axi-lite",
+      "width": 32,
+      "label": {
+        "segment": 0,
+        "t": 1
+      }
+    },
+    {
+      "from": "control",
+      "to": "tx",
+      "kind": "generic",
+      "width": "control / status"
+    },
+    {
+      "from": "control",
+      "to": "rx",
+      "kind": "generic",
+      "width": "control / status"
+    },
+    {
+      "from": "tx",
+      "to": "memory_if",
+      "kind": "generic",
+      "width": "memory requests",
+      "route": {
+        "points": [
+          [
+            674,
+            93
+          ],
+          [
+            608,
+            93
+          ],
+          [
+            608,
+            197
+          ],
+          [
+            542,
+            197
+          ]
+        ]
+      },
+      "label": {
+        "segment": 1,
+        "t": 0.5
+      }
+    },
+    {
+      "from": "rx",
+      "to": "memory_if",
+      "kind": "generic",
+      "width": "memory requests",
+      "route": {
+        "points": [
+          [
+            674,
+            335
+          ],
+          [
+            608,
+            335
+          ],
+          [
+            608,
+            231
+          ],
+          [
+            542,
+            231
+          ]
+        ]
+      },
+      "label": {
+        "segment": 1,
+        "t": 0.5
+      }
+    },
+    {
+      "from": "memory_if",
+      "to": "memory",
+      "kind": "axi-mm",
+      "width": 32,
+      "label": {
+        "segment": 0,
+        "t": 1
+      }
+    },
+    {
+      "from": "tx",
+      "to": "sink",
+      "kind": "axi-stream",
+      "width": "8/32b",
+      "label": {
+        "segment": 0,
+        "t": 1
+      }
+    },
+    {
+      "from": "source",
+      "to": "rx",
+      "kind": "axi-stream",
+      "width": "8/32b",
+      "label": {
+        "segment": 0,
+        "t": 1
+      }
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+[submodule "fcapz"]
+	path = fcapz
+	url = https://github.com/lcapossio/fpgacapZero.git
+[submodule "emacZero"]
+	path = emacZero
+	url = https://github.com/lcapossio/emacZero.git

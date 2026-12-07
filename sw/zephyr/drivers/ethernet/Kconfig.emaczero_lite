@@ -1,0 +1,143 @@
+# bard0 emacZero Ethernet MAC on the axidmaZero lite DMA
+#
+# Copyright (c) 2026 Leonardo Capossio - bard0 design
+# SPDX-License-Identifier: Apache-2.0
+#
+# The emacZero driver's options (drivers/ethernet/Kconfig.emaczero,
+# emacz_zephyr patches 0004+) under ETH_EMACZERO_LITE_*.
+
+menuconfig ETH_EMACZERO_LITE
+	bool "bard0 emacZero Ethernet MAC driver, axidmaZero lite DMA"
+	default y
+	depends on ETH_DRIVER
+	depends on DT_HAS_BARD0_EMACZERO_ENABLED
+	depends on DMA_AXIDMAZERO_LITE
+	help
+	  Enable the driver for the bard0 emacZero Ethernet MAC, an FPGA soft
+	  core that moves frames through the axidmaZero lite DMA (the
+	  emacZero driver adapted to it).
+
+if ETH_EMACZERO_LITE
+
+config ETH_EMACZERO_LITE_RX_BUFFER_COUNT
+	int "Number of RX frame buffers"
+	default 32
+	range 2 1024
+	help
+	  Frame-sized RX buffers per MAC. Buffers are posted to the DMA, then
+	  lent to the network stack without copying until it releases them.
+
+config ETH_EMACZERO_LITE_RX_DMA_POST_COUNT
+	int "Number of RX buffers kept posted to the DMA"
+	default 8
+	range 1 1024
+	help
+	  How many RX buffers the driver keeps queued on the S2MM channel.
+	  Must be smaller than ETH_EMACZERO_LITE_RX_BUFFER_COUNT, so that buffers
+	  remain to lend to the network stack. Posts beyond the lite ring's
+	  free entries wait for completions.
+
+config ETH_EMACZERO_LITE_RX_ZERO_COPY_MAX
+	int "Maximum RX buffers lent to the network stack"
+	default 16
+	range 0 1024
+	help
+	  Received frames are handed to the network stack in the DMA buffer
+	  itself until this many are outstanding. Further frames are copied
+	  into ETH_EMACZERO_LITE_RX_COPY_BUFFER_COUNT buffers, so a stack that holds
+	  on to packets cannot starve the DMA of RX buffers. Set to 0 to always
+	  copy.
+
+config ETH_EMACZERO_LITE_RX_COPY_BUFFER_COUNT
+	int "Number of RX copy buffers"
+	default 8
+	range 1 1024
+	help
+	  Frame-sized buffers used when a received frame is copied rather than
+	  lent to the network stack.
+
+config ETH_EMACZERO_LITE_TX_BUFFER_COUNT
+	int "Number of TX frame buffers"
+	default 8
+	range 1 1024
+	help
+	  Frame-sized TX buffers, which is also the number of frames that can
+	  be queued on the TX channel. Must not exceed the lite TX ring.
+
+config ETH_EMACZERO_LITE_TX_ZERO_COPY
+	bool "Transmit frames straight from network buffers"
+	depends on DMA_AXIDMAZERO_LITE_MANUAL_CACHE_COHERENCY || !DCACHE
+	help
+	  Point MM2S at the network buffer that holds a frame instead of
+	  copying the frame into a TX buffer, holding the packet until MM2S
+	  completes it. This applies to a frame held whole in one word-aligned
+	  buffer, which NET_L2_ETHERNET_RESERVE_HEADER gives for frames up to
+	  NET_BUF_DATA_SIZE; others are still copied. The DMA must reach
+	  all of the network stack's buffer memory at the CPU's addresses.
+
+config ETH_EMACZERO_LITE_RX_THREAD_STACK_SIZE
+	int "RX thread stack size"
+	default 2048
+	help
+	  Stack size of the thread that hands received frames to the network
+	  stack.
+
+config ETH_EMACZERO_LITE_RX_THREAD_PRIORITY
+	int "RX thread priority"
+	default 2
+	help
+	  Priority of the thread that hands received frames to the network
+	  stack, as passed to K_PRIO_COOP(), or to K_PRIO_PREEMPT() with
+	  ETH_EMACZERO_LITE_RX_THREAD_PREEMPTIBLE.
+
+config ETH_EMACZERO_LITE_RX_THREAD_PREEMPTIBLE
+	bool "Preemptible RX thread"
+	depends on PREEMPT_ENABLED
+	help
+	  Run the RX thread at a preemptible priority. A cooperative RX thread
+	  never gives up the CPU while frames keep arriving, so under a flood
+	  lower-priority threads, a sender among them, do not run at all. A
+	  preemptible one at the same priority as those threads shares the
+	  CPU with them through time slicing (TIMESLICING).
+
+config ETH_EMACZERO_LITE_RX_BUDGET_US
+	int "RX time, in microseconds, before the RX thread yields the CPU"
+	default 0
+	range 0 1000000
+	depends on PREEMPT_ENABLED && TIMESLICING
+	help
+	  Once the RX thread has been handing frames to the stack for this
+	  long without running out of them, it drops to the preemptible
+	  priority ETH_EMACZERO_LITE_RX_YIELD_PRIORITY and straight back. A
+	  cooperative RX path keeps the CPU while frames keep arriving, so
+	  under a flood the threads below it, a sender among them, never run.
+	  Here, threads ready at the yield priority or above run in between;
+	  with none ready, the RX thread carries on at once, so RX alone loses
+	  nothing. Past what the CPU can take, frames wait in the posted
+	  buffers and the MAC drops the rest without costing CPU time.
+
+	  The time is elapsed time from the first frame of a burst, waits for
+	  a free packet and whatever runs during them included; a burst ends
+	  when no frame is waiting, or at the yield. Against a thread at the
+	  yield priority that never blocks, RX gets this long for each of
+	  that thread's time slices (TIMESLICE_SIZE), whatever a frame costs
+	  the CPU: set it to the slice for roughly equal turns. This is a
+	  courtesy, not a bound: a burst can overrun by one frame's delivery,
+	  which may include waits for a free packet. 0 never yields.
+
+config ETH_EMACZERO_LITE_RX_YIELD_PRIORITY
+	int "Preemptible priority the RX thread yields to"
+	depends on ETH_EMACZERO_LITE_RX_BUDGET_US > 0
+	default 0
+	help
+	  Priority, as passed to K_PRIO_PREEMPT(), that the RX thread drops to
+	  once its budget is spent: that of the lowest-priority thread that
+	  should share the CPU with RX under a flood. A thread at this
+	  priority that never blocks hands the CPU back when its time slice
+	  ends, so TIMESLICE_SIZE must be non-zero and TIMESLICE_PRIORITY at
+	  or above this priority; threads below it get nothing. With a
+	  preemptible RX thread it must not be above the thread's own. Time
+	  slicing changed at run time (k_sched_time_slice_set()) must keep
+	  covering it.
+
+endif # ETH_EMACZERO_LITE

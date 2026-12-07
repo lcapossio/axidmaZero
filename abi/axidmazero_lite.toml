@@ -1,0 +1,472 @@
+# axidmaZero LITE - software/hardware ABI of the lite personality
+# Author: Leonardo Capossio - bard0 design - hello@bard0.com
+# Copyright (c) 2026 Leonardo Capossio
+# SPDX-License-Identifier: Apache-2.0
+#
+# The lite personality (rtl/axidmaz_lite_core.v) is a separate, smaller
+# core: one TX and one RX channel, either a compact descriptor ring per
+# channel (ring tier) or one register-programmed transfer per channel
+# (direct tier). It shares ID and the discovery offsets with the full
+# personality (abi/axidmazero_abi.toml, ABI 0.5) and reports its own
+# VERSION and CAPS0.LITE, so one probe tells them apart. Nothing here
+# changes the full personality. scripts/gen_abi.py derives
+# build/gen/axidmazero_lite_abi.h, build/gen/axidmazero_lite.vh and the
+# tables in docs/abi_lite.md; semantics live in docs/abi_lite.md.
+
+[meta]
+prefix = "AXDZ_LITE"
+id = 0x4158445A            # "AXDZ", the same identifier as the full personality
+abi_major = 0
+abi_minor = 6
+abi_minor_stream32 = 7    # wide-stream build with the same descriptor format
+impl_rev = 0
+csr_window_bytes = 0x10000
+mgmt_base = 0x0000
+chan_base = 0x8000         # channel c at chan_base + c * chan_stride
+chan_stride = 0x40
+num_chans = 2
+seq_bits = 16              # PROD, DONE, IRQ_ARM and ERROR_SEQ are modulo 2^16
+ring_log2_min = 4          # 16 entries
+ring_log2_max = 14         # 16,384 entries: occupancy stays below half the sequence space
+desc_rev = 1
+moderation_unit_ns = 1000  # IRQ_COAL.AGE_US counts in 1 us
+addr_bits = 32
+mm_bytes_log2 = 2          # 32-bit memory-mapped data
+st_bytes_log2 = 0          # byte-wide streams
+
+# ---------------------------------------------------------------------------
+# Enumerations (state and command numbers are those of the full personality)
+# ---------------------------------------------------------------------------
+
+[enums.chan]
+desc = "Channel index (channel aperture chan_base + index * chan_stride)"
+values = [
+  { name = "TX", value = 0, desc = "memory -> AXI4-Stream" },
+  { name = "RX", value = 1, desc = "AXI4-Stream -> memory" },
+]
+
+[enums.qstate]
+desc = "Channel state (STATUS.STATE)"
+values = [
+  { name = "DISABLED",   value = 0, desc = "reset state; RING_BASE and CFG writable" },
+  { name = "CONFIGURED", value = 1, desc = "configuration latched by CONFIGURE; submissions accepted, none executed" },
+  { name = "RUNNING",    value = 2, desc = "executing submissions" },
+  { name = "STOPPING",   value = 3, desc = "no new admissions; admitted work finishing" },
+  { name = "QUIESCENT",  value = 4, desc = "stopped; admitted work and result publication retired" },
+  { name = "FAULT",      value = 5, desc = "halted by a fatal error; outstanding AXI work retires until MEM_QUIET" },
+]
+
+[enums.qcmd]
+desc = "Channel command (CMD write value)"
+values = [
+  { name = "NOP",       value = 0, desc = "no operation" },
+  { name = "CONFIGURE", value = 1, desc = "DISABLED -> CONFIGURED: validate and latch RING_BASE / CFG" },
+  { name = "ENABLE",    value = 2, desc = "CONFIGURED or QUIESCENT -> RUNNING" },
+  { name = "STOP",      value = 3, desc = "RUNNING -> STOPPING -> QUIESCENT" },
+  { name = "RESET",     value = 4, desc = "CONFIGURED, QUIESCENT, or FAULT with MEM_QUIET (TX also STREAM_QUIET) -> DISABLED" },
+]
+
+[enums.errclass]
+desc = "Result and fault classes (RESULT.CLASS, STATUS.RESULT_CLASS, ERROR_INFO.CLASS); codes shared with the full personality"
+values = [
+  { name = "NONE",             value = 0x00, fault = false, desc = "success" },
+  { name = "BAD_FRAME",        value = 0x01, fault = false, desc = "RX: the stream error flag (TUSER[0]) was set on a byte of the packet; the bytes were still written" },
+  { name = "TRUNCATED",        value = 0x02, fault = false, desc = "RX: the packet was longer than the buffer capacity; capacity bytes written, the rest discarded" },
+  { name = "ABORTED",          value = 0x03, fault = false, desc = "RX: packet cut by STOP; the prefix taken before STOP was written" },
+  { name = "DESC_MALFORMED",   value = 0x10, fault = true,  desc = "zero length / capacity or reserved CONTROL (LEN) bits set" },
+  { name = "DESC_UNSUPPORTED", value = 0x11, fault = true,  desc = "misaligned address, TX length above MAX_LEN, RX capacity not a multiple of 4 or above RX_CAP_MAX" },
+  { name = "BOUNDS",           value = 0x12, fault = true,  desc = "the buffer (rounded up to whole words) passes the end of the 32-bit address space" },
+  { name = "SEQ_ILLEGAL",      value = 0x13, fault = true,  desc = "ring: PROD advanced past the ring capacity or upper bits set" },
+  { name = "AXI_RD_PAYLOAD",   value = 0x20, fault = true,  desc = "TX payload read returned SLVERR/DECERR" },
+  { name = "AXI_WR_PAYLOAD",   value = 0x21, fault = true,  desc = "RX payload write returned SLVERR/DECERR" },
+  { name = "AXI_RD_DESC",      value = 0x22, fault = true,  desc = "ring: descriptor fetch returned SLVERR/DECERR" },
+  { name = "AXI_WR_RESULT",    value = 0x23, fault = true,  desc = "ring: RESULT write returned SLVERR/DECERR" },
+]
+
+# ---------------------------------------------------------------------------
+# Capability bits set by the lite core (positions shared with the full CAPS0)
+# ---------------------------------------------------------------------------
+
+[[caps]]
+name = "TX_SAF"
+bit = 13
+desc = "TX store-and-forward: a packet is read completely before its first stream byte (always set by the lite core)"
+
+[[caps]]
+name = "LITE"
+bit = 24
+desc = "lite personality: LITE_INFO and the channel registers of docs/abi_lite.md replace the full queue registers"
+
+# ---------------------------------------------------------------------------
+# Management registers (offsets from the CSR base)
+# access: RO, RW, WO (write-only command, reads 0), W1C, RWS (writable in
+# DISABLED, latched by CONFIGURE)
+# cmd = true: partial (WSTRB != 0xF) writes are ignored with no side effect
+# needs: the LITE_INFO bit the register needs; without it, reads 0 and ignores writes
+# ---------------------------------------------------------------------------
+
+[[mgmt.reg]]
+name = "ID"
+offset = 0x000
+access = "RO"
+reset = 0x4158445A
+desc = "core identifier, ASCII AXDZ"
+
+[[mgmt.reg]]
+name = "VERSION"
+offset = 0x004
+access = "RO"
+reset = "version"
+desc = "ABI and implementation version (0.6 for 8-bit streams, 0.7 for 32-bit streams)"
+fields = [
+  { name = "IMPL_REV",  lsb = 0,  width = 16, desc = "implementation revision" },
+  { name = "ABI_MINOR", lsb = 16, width = 8,  desc = "ABI minor" },
+  { name = "ABI_MAJOR", lsb = 24, width = 8,  desc = "ABI major" },
+]
+
+[[mgmt.reg]]
+name = "CAPS0"
+offset = 0x008
+access = "RO"
+reset = 0x01002000
+desc = "capability bits: LITE and TX_SAF, all others 0"
+
+[[mgmt.reg]]
+name = "CAPS1"
+offset = 0x00C
+access = "RO"
+reset = 0
+desc = "reads 0"
+
+[[mgmt.reg]]
+name = "QUEUE_INFO"
+offset = 0x010
+access = "RO"
+reset = 0x00010102
+desc = "channel and vector counts (full field positions)"
+fields = [
+  { name = "NUM_QUEUES",  lsb = 0,  width = 8, desc = "2 channels" },
+  { name = "NUM_VECTORS", lsb = 8,  width = 8, desc = "1 interrupt output" },
+  { name = "MAX_GATHER",  lsb = 16, width = 8, desc = "1: one buffer per packet" },
+  { name = "NUM_WINDOWS", lsb = 24, width = 8, desc = "0" },
+]
+
+[[mgmt.reg]]
+name = "BUS_INFO"
+offset = 0x014
+access = "RO"
+reset = 0x00022020
+desc = "address and data widths (full field positions)"
+fields = [
+  { name = "Q_ADDR_BITS",   lsb = 0,  width = 8, desc = "32" },
+  { name = "P_ADDR_BITS",   lsb = 8,  width = 8, desc = "32" },
+  { name = "MM_BYTES_LOG2", lsb = 16, width = 8, desc = "2: 32-bit memory-mapped data" },
+  { name = "ST_BYTES_LOG2", lsb = 24, width = 8, desc = "0: 8-bit streams (ABI 0.6); 2: 32-bit streams (ABI 0.7)" },
+]
+
+[[mgmt.reg]]
+name = "MAX_LEN"
+offset = 0x01C
+access = "RO"
+reset = "param"
+desc = "maximum TX packet bytes (build parameter MAX_LEN)"
+
+[[mgmt.reg]]
+name = "CLK_HZ"
+offset = 0x024
+access = "RO"
+reset = "param"
+desc = "core clock frequency in Hz (IRQ_COAL.AGE_US is derived from it)"
+
+[[mgmt.reg]]
+name = "LITE_INFO"
+offset = 0x03C
+access = "RO"
+reset = "param"
+desc = "lite build description"
+fields = [
+  { name = "DESCRIPTOR_RING", lsb = 0,  width = 1, desc = "1 ring tier, 0 direct tier" },
+  { name = "RX_CUT_THROUGH",  lsb = 1,  width = 1, desc = "1: RX payload is written burst by burst while the packet arrives" },
+  { name = "COUNT_AGE_IRQ",   lsb = 2,  width = 1, desc = "1: IRQ_COAL count / age moderation" },
+  { name = "RX_DROP",         lsb = 3,  width = 1, desc = "1: CFG.DROP_NORES and DROP_NORES are built (build parameter RX_DROP)" },
+  { name = "DESC_REV",        lsb = 4,  width = 4, desc = "ring descriptor revision (1); 0 in the direct tier" },
+  { name = "RING_LOG2",       lsb = 8,  width = 5, desc = "log2 of the ring entries; 0 in the direct tier" },
+  { name = "STRIDE_LOG2",     lsb = 13, width = 3, desc = "log2 of the descriptor slot bytes (4 or 6); 0 in the direct tier" },
+  { name = "SEQ_BITS",        lsb = 16, width = 5, desc = "sequence width (16)" },
+  { name = "TX_SLOTS",        lsb = 21, width = 2, desc = "TX packet buffer slots (1 or 2)" },
+  { name = "DIRECT_DEPTH",    lsb = 23, width = 2, desc = "direct tier: transfers per channel (1); 0 in the ring tier" },
+]
+
+[[mgmt.reg]]
+name = "GLOBAL_CTRL"
+offset = 0x040
+access = "RW"
+reset = 0
+cmd = true
+desc = "global control"
+fields = [
+  { name = "IRQ_EN", lsb = 0, width = 1, desc = "global interrupt enable" },
+]
+
+[[mgmt.reg]]
+name = "GLOBAL_STATUS"
+offset = 0x044
+access = "RO"
+reset = 0x00000004
+desc = "global status"
+fields = [
+  { name = "ANY_FAULT",    lsb = 1, width = 1, desc = "a channel is in FAULT" },
+  { name = "ALL_DISABLED", lsb = 2, width = 1, desc = "both channels are DISABLED" },
+]
+
+[[mgmt.reg]]
+name = "IRQ_PENDING"
+offset = 0x048
+access = "RO"
+reset = 0
+desc = "per channel: a cause is set in IRQ_STATUS and enabled in IRQ_MASK (independent of IRQ_EN)"
+fields = [
+  { name = "TX", lsb = 0, width = 1, desc = "TX channel" },
+  { name = "RX", lsb = 1, width = 1, desc = "RX channel" },
+]
+
+[[mgmt.reg]]
+name = "LITE_LIMITS"
+offset = 0x058
+access = "RO"
+reset = "param"
+desc = "lite build limits"
+fields = [
+  { name = "MAX_BURST",     lsb = 0,  width = 8,  desc = "maximum AXI burst, in 32-bit beats" },
+  { name = "RX_FIFO_WORDS", lsb = 8,  width = 8,  desc = "RX burst buffer, in 32-bit words" },
+  { name = "RX_CAP_MAX",    lsb = 16, width = 16, desc = "maximum RX buffer capacity in bytes" },
+]
+
+# ---------------------------------------------------------------------------
+# Channel registers (offsets inside a channel block)
+# tier: "ring", "direct" or "both"; registers of the other tier read 0 and
+# ignore writes, so offsets may be shared between tiers
+# ---------------------------------------------------------------------------
+
+[[chan.reg]]
+name = "CMD"
+offset = 0x00
+tier = "both"
+access = "WO"
+reset = 0
+cmd = true
+desc = "channel command (qcmd); an unknown or illegal command is ignored and sets IRQ_STATUS.CMD_ERR"
+
+[[chan.reg]]
+name = "STATUS"
+offset = 0x04
+tier = "both"
+access = "RO"
+reset = 0x00000030
+desc = "channel state, quiescence and the direct result"
+fields = [
+  { name = "STATE",        lsb = 0,  width = 3, desc = "qstate" },
+  { name = "MEM_QUIET",    lsb = 4,  width = 1, desc = "no AXI transaction of this channel offered or outstanding, and no admitted work still needing memory" },
+  { name = "STREAM_QUIET", lsb = 5,  width = 1, desc = "no packet being transmitted, received or drained" },
+  { name = "ARMED",        lsb = 7,  width = 1, desc = "COMPLETE notification armed (IRQ_ARM)" },
+  { name = "CMD_ERR",      lsb = 8,  width = 1, desc = "mirror of IRQ_STATUS.CMD_ERR" },
+  { name = "RESYNC",       lsb = 9,  width = 1, desc = "RX: discarding a packet tail up to TLAST; TX: 0" },
+  { name = "BUSY",         lsb = 10, width = 1, desc = "direct: a submitted transfer has not completed or been reclaimed by RESET" },
+  { name = "DONE_VALID",   lsb = 11, width = 1, desc = "direct: RESULT_BYTES and the result fields hold a completed transfer" },
+  { name = "BAD",          lsb = 12, width = 1, desc = "direct result: stream error flag seen" },
+  { name = "TRUNCATED",    lsb = 13, width = 1, desc = "direct result: tail beyond the capacity discarded" },
+  { name = "ABORTED",      lsb = 14, width = 1, desc = "direct result: packet cut by STOP" },
+  { name = "FAULT_CLASS",  lsb = 16, width = 8, desc = "class of the first fatal error (0 before a fault)" },
+  { name = "RESULT_CLASS", lsb = 24, width = 8, desc = "direct result class (0 while DONE_VALID = 0)" },
+]
+
+[[chan.reg]]
+name = "RING_BASE"
+offset = 0x08
+tier = "ring"
+access = "RWS"
+reset = 0
+desc = "ring base address; aligned to the ring span (entries x slot bytes)"
+
+[[chan.reg]]
+name = "ADDR"
+offset = 0x08
+tier = "direct"
+access = "RW"
+reset = 0
+desc = "buffer address of the next transfer; 4-byte aligned; snapshotted by an accepted LEN write"
+
+[[chan.reg]]
+name = "PROD"
+offset = 0x0C
+tier = "ring"
+access = "RW"
+reset = 0
+cmd = true
+desc = "producer: sequence of the next descriptor software will post (doorbell)"
+fields = [
+  { name = "SEQ", lsb = 0, width = 16, desc = "producer sequence; bits 31:16 must be 0" },
+]
+
+[[chan.reg]]
+name = "LEN"
+offset = 0x0C
+tier = "direct"
+access = "RW"
+reset = 0
+cmd = true
+desc = "writing it submits a transfer of ADDR (TX length / RX capacity); reads the last accepted value"
+fields = [
+  { name = "LEN",       lsb = 0,  width = 16, desc = "TX length (1..MAX_LEN) / RX capacity (multiple of 4, 4..RX_CAP_MAX)" },
+  { name = "FORCE_IRQ", lsb = 16, width = 1,  desc = "raise COMPLETE on this completion, bypassing moderation (if armed)" },
+]
+
+[[chan.reg]]
+name = "DONE"
+offset = 0x10
+tier = "both"
+access = "RO"
+reset = 0
+desc = "sequence after the last confirmed completion"
+fields = [
+  { name = "SEQ", lsb = 0, width = 16, desc = "completion sequence" },
+]
+
+[[chan.reg]]
+name = "IRQ_STATUS"
+offset = 0x14
+tier = "both"
+access = "W1C"
+reset = 0
+desc = "interrupt causes; a cause set on the same clock as its clear stays set"
+fields = [
+  { name = "COMPLETE", lsb = 0, width = 1, desc = "armed completion notification (moderated)" },
+  { name = "FAULT",    lsb = 1, width = 1, desc = "the channel entered FAULT" },
+  { name = "CMD_ERR",  lsb = 2, width = 1, desc = "a command or submission was rejected" },
+  { name = "STOPPED",  lsb = 3, width = 1, desc = "the channel reached QUIESCENT after STOP" },
+  { name = "NORES",    lsb = 4, width = 1, desc = "RX: a starvation episode started (a packet found no submission while RUNNING; section 12)" },
+]
+
+[[chan.reg]]
+name = "IRQ_MASK"
+offset = 0x18
+tier = "both"
+access = "RW"
+reset = 0
+desc = "interrupt cause enables (IRQ_STATUS layout); masking keeps causes pending"
+
+[[chan.reg]]
+name = "IRQ_ARM"
+offset = 0x1C
+tier = "both"
+access = "WO"
+reset = 0
+cmd = true
+desc = "arm COMPLETE with the DONE value software has consumed up to (its first unconsumed sequence); notifies at once if DONE differs"
+fields = [
+  { name = "SEQ", lsb = 0, width = 16, desc = "first unconsumed sequence; bits 31:16 must be 0" },
+]
+
+[[chan.reg]]
+name = "IRQ_COAL"
+offset = 0x20
+tier = "both"
+access = "RW"
+reset = 0x00000001
+desc = "COMPLETE moderation, compared live against the accumulated count and age (docs/abi_lite.md section 10)"
+fields = [
+  { name = "COUNT",  lsb = 0, width = 8, desc = "notify after this many completions (0 acts as 1)" },
+  { name = "AGE_US", lsb = 8, width = 8, desc = "or this many microseconds after the first completion (0: at the first completion)" },
+]
+
+[[chan.reg]]
+name = "ERROR_INFO"
+offset = 0x24
+tier = "both"
+access = "RO"
+reset = 0
+desc = "first fatal error; cleared by an accepted RESET"
+fields = [
+  { name = "VALID",     lsb = 0,  width = 1, desc = "a fatal error is recorded" },
+  { name = "SEQ_VALID", lsb = 1,  width = 1, desc = "ERROR_SEQ names the operation" },
+  { name = "RESP",      lsb = 8,  width = 2, desc = "AXI response of an AXI fault, else 0" },
+  { name = "CLASS",     lsb = 16, width = 8, desc = "errclass" },
+]
+
+[[chan.reg]]
+name = "ERROR_SEQ"
+offset = 0x28
+tier = "both"
+access = "RO"
+reset = 0
+desc = "sequence of the operation of the first fatal error (when SEQ_VALID)"
+fields = [
+  { name = "SEQ", lsb = 0, width = 16, desc = "operation sequence" },
+]
+
+[[chan.reg]]
+name = "DROP_NORES"
+offset = 0x2C
+tier = "both"
+access = "RO"
+reset = 0
+needs = "RX_DROP"
+desc = "RX: packets dropped whole for want of a submission (saturating); TX reads 0; cleared by an accepted RESET"
+
+[[chan.reg]]
+name = "CFG"
+offset = 0x30
+tier = "both"
+access = "RWS"
+reset = 0
+needs = "RX_DROP"
+desc = "channel configuration"
+fields = [
+  { name = "DROP_NORES", lsb = 0, width = 1, desc = "RX: drop whole packets that find no submission (else backpressure); TX: reads 0" },
+]
+
+[[chan.reg]]
+name = "RESULT_BYTES"
+offset = 0x34
+tier = "direct"
+access = "RO"
+reset = 0
+desc = "bytes of the completed transfer (TX: sent; RX: written)"
+fields = [
+  { name = "BYTES", lsb = 0, width = 16, desc = "bytes" },
+]
+
+# ---------------------------------------------------------------------------
+# Ring descriptor (little-endian; offsets in bytes; widths in bits). Slot n of
+# a ring at RING_BASE + n * 2^STRIDE_LOG2; hardware reads bytes 0..7 and
+# writes bytes 12..15 only.
+# ---------------------------------------------------------------------------
+
+[desc.ring]
+bytes = 16
+rev = 1
+desc = "ring descriptor"
+fields = [
+  { name = "BUFFER_ADDR", offset = 0x00, bits = 32, desc = "TX source / RX destination, 4-byte aligned" },
+  { name = "CONTROL",     offset = 0x04, bits = 32, desc = "length and flags" },
+  { name = "SW_COOKIE",   offset = 0x08, bits = 32, desc = "software's; hardware neither reads nor writes it" },
+  { name = "RESULT",      offset = 0x0C, bits = 32, desc = "written by hardware before DONE passes the entry" },
+]
+
+[desc.control]
+desc = "ring descriptor CONTROL word"
+fields = [
+  { name = "LEN",       lsb = 0,  width = 16, desc = "TX length (1..MAX_LEN) / RX capacity (multiple of 4, 4..RX_CAP_MAX)" },
+  { name = "FORCE_IRQ", lsb = 16, width = 1,  desc = "raise COMPLETE on this completion, bypassing moderation (if armed)" },
+]
+reserved_mask = 0xFFFE0000
+
+[desc.result]
+desc = "ring descriptor RESULT word (also STATUS / RESULT_BYTES in the direct tier)"
+fields = [
+  { name = "BYTES",     lsb = 0,  width = 16, desc = "TX: bytes sent; RX: bytes written" },
+  { name = "CLASS",     lsb = 16, width = 8,  desc = "errclass: ABORTED, else TRUNCATED, else BAD_FRAME, else NONE" },
+  { name = "BAD",       lsb = 24, width = 1,  desc = "RX: stream error flag seen on a byte of the packet" },
+  { name = "TRUNCATED", lsb = 25, width = 1,  desc = "RX: bytes beyond the capacity were discarded" },
+  { name = "ABORTED",   lsb = 26, width = 1,  desc = "RX: cut by STOP" },
+]

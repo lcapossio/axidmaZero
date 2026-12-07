@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Author: Leonardo Capossio - bard0 design - hello@bard0.com */
+/* Copyright (c) 2026 Leonardo Capossio */
+
+/ {
+	axdz_full: dma@41e00000 {
+		compatible = "bard0,axidmazero";
+		reg = <0x41e00000 0x10000>;
+		status = "okay";
+	};
+};

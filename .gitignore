@@ -1,0 +1,29 @@
+# Generated and build outputs (regenerate with python scripts/gen_abi.py)
+build/
+obj_dir/
+
+# Simulation artifacts
+*.vvp
+*.vcd
+*.fst
+results*.xml
+*.result.xml
+sim_build/
+
+# Vendor tool output
+vivado/
+quartus/
+.Xil/
+clockInfo.txt
+dfx_runtime.txt
+*.log
+*.jou
+
+# Python
+__pycache__/
+.pytest_cache/
+pytest-cache-files-*/
+
+# Project-local, never committed
+no_commit/
+.claude/

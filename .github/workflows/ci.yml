@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Leonardo Capossio - bard0 design
+#
+# Full regression on Linux (mirrors `python scripts/run_tests.py`), the RTL
+# tests split over four runners (shard 0 also runs lint, model, C and
+# co-simulation), and the simulator-free part on Windows (ABI generator,
+# reference model, C headers).
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  linux:
+    name: linux (shard ${{ matrix.shard }}/4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true   # emacZero: lint, MAC co-simulation; fcapz
+
+      - name: Install HDL tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iverilog verilator
+          iverilog -V
+          verilator --version
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install Python requirements
+        run: pip install -r requirements.txt
+
+      - name: Regression (tools, docs check, generate, lint, model, RTL, C headers)
+        run: python scripts/run_tests.py --shard ${{ matrix.shard }}/4
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install Python requirements
+        run: pip install -r requirements.txt
+
+      - name: Regression without simulators
+        run: python scripts/run_tests.py --no-rtl

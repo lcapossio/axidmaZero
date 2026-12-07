@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# Author: Leonardo Capossio - bard0 design - hello@bard0.com
+# Copyright (c) 2026 Leonardo Capossio
+tests:
+  axidmazero.full_queue.native:
+    harness: ztest
+    platform_allow: native_sim/native/64
+    extra_configs:
+      - CONFIG_ZTEST=y
+  axidmazero.full_queue.arty:
+    build_only: true
+    platform_allow: arty_a7_vex
+    extra_configs:
+      - CONFIG_AXIDMAZERO_QUEUE_SERVICE=y

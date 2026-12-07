@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+/*
+ * ZCU106 with the emacZero 1000BASE-X shell in the PL and the axidmaZero
+ * lite core in place of the AXI DMA (fpga/zcu106): the stock board tree
+ * plus the PL nodes. The emacZero repository's zcu106-emaczero.dts with
+ * the DMA node changed; addresses as in the emacz_zephyr zcu106_r5 design
+ * (PL behind M_AXI_HPM0_LPD at 0x8000_0000, PS DDR reached by the DMA
+ * through S_AXI_HP0_FPD, not cache coherent).
+ *
+ *   pl_ps_irq0[0] = SPI 89  PCS status GPIO (unused: link is polled)
+ *   pl_ps_irq0[1] = SPI 90  axidmaZero lite (both channels)
+ *   pl_ps_irq0[2] = SPI 91  unused
+ *   pl_ps_irq0[3] = SPI 92  emacZero (unused by the driver)
+ *
+ * Preprocess and compile it against the kernel tree, so the include below
+ * resolves (sw/linux/zcu106/stage.py does).
+ *
+ * Author: Leonardo Capossio - bard0 design - hello@bard0.com
+ * Copyright (c) 2026 Leonardo Capossio
+ */
+
+#include "xilinx/zynqmp-zcu106-revA.dts"
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+	/* the PL system clock: clk_wiz from the board's SI570, not a PS clock */
+	clk_soc: clock-pl-soc {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <150000000>;
+	};
+
+	amba_pl: bus@80000000 {
+		compatible = "simple-bus";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		interrupt-parent = <&gic>;
+
+		/* status_vector[15:0] of the PCS/PMA in bits 15:0; bit 0 is link */
+		pcs_gpio: gpio@80010000 {
+			compatible = "xlnx,xps-gpio-1.00.a";
+			reg = <0x0 0x80010000 0x0 0x10000>;
+			clocks = <&clk_soc>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			xlnx,all-inputs = <0xffffffff>;
+			xlnx,gpio-width = <32>;
+		};
+
+		lite_dma: dma-controller@81e00000 {
+			compatible = "bard0,axidmazero-lite";
+			reg = <0x0 0x81e00000 0x0 0x10000>;
+			interrupts = <GIC_SPI 90 IRQ_TYPE_LEVEL_HIGH>;
+			#dma-cells = <1>;
+			dma-channels = <2>;
+		};
+
+		ethernet@84a00000 {
+			compatible = "bard0,emaczero";
+			reg = <0x0 0x84a00000 0x0 0x1000>;
+			interrupts = <GIC_SPI 92 IRQ_TYPE_LEVEL_HIGH>;
+			dmas = <&lite_dma 0>, <&lite_dma 1>;
+			dma-names = "tx", "rx";
+			phy-mode = "1000base-x";
+			local-mac-address = [02 e7 00 00 01 06];
+
+			/*
+			 * 1000BASE-X at 1000 full duplex only. The PCS runs the
+			 * clause 37 auto-negotiation itself and reports link in
+			 * status_vector[0].
+			 */
+			fixed-link {
+				speed = <1000>;
+				full-duplex;
+				link-gpios = <&pcs_gpio 0 GPIO_ACTIVE_HIGH>;
+			};
+		};
+	};
+};

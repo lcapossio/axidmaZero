@@ -1,0 +1,11 @@
+# axidmaZero - Zephyr module (lite DMA API and native full-core queue service)
+# Author: Leonardo Capossio - bard0 design - hello@bard0.com
+# Copyright (c) 2026 Leonardo Capossio
+# SPDX-License-Identifier: Apache-2.0
+
+name: axidmazero
+build:
+  cmake: sw/zephyr
+  kconfig: sw/zephyr/Kconfig
+  settings:
+    dts_root: sw/zephyr

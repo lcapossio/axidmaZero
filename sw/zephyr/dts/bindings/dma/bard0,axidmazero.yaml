@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Author: Leonardo Capossio - bard0 design - hello@bard0.com
+# Copyright (c) 2026 Leonardo Capossio
+description: axidmaZero full packet DMA with native submission and completion queues
+
+compatible: "bard0,axidmazero"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true

@@ -1,0 +1,92 @@
+/*
+ * axidmaZero - emacz_zephyr's app/boards/arty_a7_vex.overlay on the lite DMA
+ * Author: Leonardo Capossio - bard0 design - hello@bard0.com
+ * Copyright (c) 2026 Leonardo Capossio
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The same memory layout, with the lite core (fpga/arty_a7_vex/build.py
+ * --lite) where the shell has its AXI DMA: same address, one interrupt
+ * (INTC input 2; input 3 is unused). Its two descriptor rings (2 x 16 KiB,
+ * DMA_AXIDMAZERO_LITE_RING_BYTES) sit in the uncached dma_desc window.
+ */
+
+/ {
+	/* Uncached (outside the CPU D-cache aperture) home for the lite
+	 * DMA's descriptor rings.
+	 */
+	dma_desc: memory@9f000000 {
+		compatible = "zephyr,memory-region";
+		reg = <0x9f000000 0x10000>;
+		zephyr,memory-region = "DMA_DESC";
+	};
+
+	/* emacZero RX and TX packet buffers, in the top 1 MiB of the D-cache
+	 * aperture (0x90000000-0x97FFFFFF): the stack's copies out of and into
+	 * them run on cached lines, and the DMA driver keeps them coherent
+	 * (CACHE_MANAGEMENT in arty_a7_vex.conf).
+	 */
+	emz_bufs: memory@97f00000 {
+		compatible = "zephyr,memory-region";
+		reg = <0x97f00000 0x100000>;
+		zephyr,memory-region = "EMZ_BUFFERS";
+	};
+
+	/* Host-visible page at fixed addresses the host tools reach over
+	 * JTAG-AXI: the provisioning mailbox, then the app's perf stats.
+	 */
+	emz_hostio: memory@9fffe000 {
+		compatible = "zephyr,memory-region";
+		reg = <0x9fffe000 0x2000>;
+		zephyr,memory-region = "EMZ_HOSTIO";
+	};
+
+	/* The MII PHY is not managed by software; the link is fixed at
+	 * 100 Mbit/s full duplex. The parent node only supplies the address
+	 * cells for the PHY's reg.
+	 */
+	emz_phy_bus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		emz_phy: ethernet-phy@0 {
+			compatible = "ethernet-phy";
+			reg = <0>;
+			fixed-link = "100BASE-T Full-Duplex";
+		};
+	};
+
+	aliases {
+		ethernet0 = &emaczero0;
+	};
+
+	soc {
+		emaczero0: ethernet@44a00000 {
+			compatible = "bard0,emaczero";
+			status = "okay";
+			reg = <0x44a00000 0x100>;
+			interrupt-parent = <&intc0>;
+			interrupts = <4 2>;
+			axistream-connected = <&axidmaz0>;
+			local-mac-address = [02 00 00 00 00 01];
+			phy-connection-type = "mii";
+			phy-handle = <&emz_phy>;
+			memory-region = <&emz_bufs>;
+		};
+
+		axidmaz0: dma@41e00000 {
+			compatible = "bard0,axidmazero-lite";
+			status = "okay";
+			reg = <0x41e00000 0x10000>;
+			interrupt-parent = <&intc0>;
+			interrupts = <2 2>;
+			#dma-cells = <1>;
+			dma-channels = <2>;
+			memory-region = <&dma_desc>;
+		};
+	};
+};
+
+/* Zephyr's RAM stops where the frame buffers start */
+&ram0 {
+	reg = <0x90000000 0x07f00000>;
+};

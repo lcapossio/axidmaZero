@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+# Author: Leonardo Capossio - bard0 design - hello@bard0.com
+# Copyright (c) 2026 Leonardo Capossio
+tests:
+  axidmazero.lite.build_only:
+    build_only: true
+    platform_allow: arty_a7_vex
+    tags: dma

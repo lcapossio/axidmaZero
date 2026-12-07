@@ -1,0 +1,139 @@
+# axidmaZero - internal mover command contract (not software-visible)
+# Author: Leonardo Capossio - bard0 design - hello@bard0.com
+# Copyright (c) 2026 Leonardo Capossio
+# SPDX-License-Identifier: Apache-2.0
+#
+# The interface between the frontends (queue engine, packet scheduler,
+# frame scheduler) and the backend movers (AXI4 read mover, AXI4 write
+# mover). scripts/gen_abi.py derives build/gen/axidmazero_mover.vh and the
+# tables in docs/movers.md from this file; the Python model reads it
+# directly. Semantics: docs/movers.md. Draft until the stage 0 freeze.
+
+[meta]
+prefix = "AXDZ_MV"
+rev = 1
+max_cmds = 128      # upper bound on outstanding commands per mover (TID is 8 bits)
+
+# ---------------------------------------------------------------------------
+# Enumerations
+# ---------------------------------------------------------------------------
+
+[enums.op]
+desc = "Command operation (CMD.OP)"
+values = [
+  { name = "INVALID", value = 0, desc = "never issued; a mover that receives it raises an internal error" },
+  { name = "MOVE",    value = 1, desc = "read mover: memory to PORT; write mover: PORT to memory" },
+]
+
+[enums.port]
+desc = "Data port of a command (CMD.PORT)"
+values = [
+  { name = "STREAM",  value = 0, desc = "the stream adapter of the command's queue (payload)" },
+  { name = "CONTROL", value = 1, desc = "the queue engine (SQ entries in; CQ entries and status records out)" },
+  { name = "MEM",     value = 2, desc = "reserved for memory-to-memory (CAPS0.MM2MM); not issued in ABI 1.0" },
+]
+
+[enums.class]
+desc = "Traffic class (CMD.CLASS): the address-window class, and the master in split topologies"
+values = [
+  { name = "PAYLOAD", value = 0, desc = "payload buffers and frame planes" },
+  { name = "QUEUE",   value = 1, desc = "SQ, CQ and status record" },
+]
+
+[enums.resp]
+desc = "AXI response (RESULT.RESP): the first non-OKAY response of the command, else OKAY"
+values = [
+  { name = "OKAY",   value = 0, desc = "every response was OKAY (EXOKAY is never requested)" },
+  { name = "SLVERR", value = 2, desc = "a burst returned SLVERR" },
+  { name = "DECERR", value = 3, desc = "a burst returned DECERR" },
+]
+
+# ---------------------------------------------------------------------------
+# Packed words (bit 0 = LSB). Widths are the contract; an implementation may
+# drop bits it can prove constant (e.g. ADDR above the master's address
+# width, QUEUE above log2 of its queue count). Unlisted bits are 0.
+# ---------------------------------------------------------------------------
+
+[packed.cmd]
+desc = "Command word, frontend to mover (valid/ready)"
+width = 160
+fields = [
+  { name = "OP",        lsb = 0,   width = 2,  desc = "op enum" },
+  { name = "PORT",      lsb = 2,   width = 2,  desc = "port enum" },
+  { name = "CLASS",     lsb = 4,   width = 1,  desc = "class enum" },
+  { name = "OVERFETCH", lsb = 5,   width = 1,  desc = "read MOVE: whole bus words around the range may be read (plain-RAM regions only); otherwise 0" },
+  { name = "JOIN",      lsb = 6,   width = 1,  desc = "read MOVE: the next command's bytes continue this command's beats (no END here); otherwise 0" },
+  { name = "TRUNC",     lsb = 7,   width = 1,  desc = "write MOVE on STREAM: if LEN ends inside a segment, the port drops the rest of it; otherwise 0" },
+  { name = "QUEUE",     lsb = 8,   width = 4,  desc = "queue index (selects the stream port and the flush input)" },
+  { name = "GEN",       lsb = 12,  width = 4,  desc = "queue reset generation, modulo 16 (a consistency check, not the ABI epoch)" },
+  { name = "TAG",       lsb = 16,  width = 24, desc = "opaque frontend tag, echoed on read data beats and in the result" },
+  { name = "CACHE",     lsb = 40,  width = 4,  desc = "AxCACHE (the write mover forces AWCACHE[0] = 0)" },
+  { name = "PROT",      lsb = 44,  width = 3,  desc = "AxPROT" },
+  { name = "QOS",       lsb = 48,  width = 4,  desc = "AxQOS" },
+  { name = "LEN",       lsb = 64,  width = 32, desc = "bytes, at least 1 (write MOVE: at most)" },
+  { name = "ADDR",      lsb = 96,  width = 64, desc = "first byte address" },
+]
+
+[packed.result]
+desc = "Result word, mover to frontend (valid/ready): exactly one per command, in command order"
+width = 112
+fields = [
+  { name = "RESP",       lsb = 0,  width = 2,  desc = "resp enum" },
+  { name = "WINDOW",     lsb = 2,  width = 1,  desc = "address-window violation: no AXI transaction was issued" },
+  { name = "END",        lsb = 3,  width = 1,  desc = "write mover: the command consumed the last byte of an END beat, or an empty END beat" },
+  { name = "IN_ERR",     lsb = 4,  width = 1,  desc = "write mover: a consumed source beat carried ERR" },
+  { name = "FLUSHED",    lsb = 5,  width = 1,  desc = "write mover: ended early by the queue's flush input" },
+  { name = "DROP",       lsb = 6,  width = 1,  desc = "write mover: TRUNC and LEN ended inside a segment; the port drops the rest and sends one drop report" },
+  { name = "QUEUE",      lsb = 8,  width = 4,  desc = "CMD.QUEUE" },
+  { name = "GEN",        lsb = 12, width = 4,  desc = "CMD.GEN" },
+  { name = "TAG",        lsb = 16, width = 24, desc = "CMD.TAG" },
+  { name = "TID",        lsb = 40, width = 8,  desc = "transaction id assigned by the mover at acceptance: +1 per command, modulo 256" },
+  { name = "BYTES",      lsb = 48, width = 32, desc = "read: LEN; write: source bytes consumed" },
+  { name = "ERR_OFFSET", lsb = 80, width = 32, desc = "offset from ADDR of the first byte of the first failing burst (RESP != OKAY), else 0" },
+]
+
+[packed.beat]
+desc = "Sideband of a data beat on a mover port, beside DATA[DW-1:0] (valid/ready)"
+width = 40
+fields = [
+  { name = "NBYTES", lsb = 0,  width = 7,  desc = "valid bytes, starting at byte lane 0; DW/8 except on END beats; 0 only on an empty END beat" },
+  { name = "END",    lsb = 7,  width = 1,  desc = "read output: last beat of the command; write source: last beat of a segment (TLAST, end of line)" },
+  { name = "ERR",    lsb = 8,  width = 1,  desc = "read output: beat of a failed burst or window violation; write source: input error (e.g. emacZero terror)" },
+  { name = "TAG",    lsb = 16, width = 24, desc = "read output: CMD.TAG; write source: 0" },
+]
+
+[packed.drop]
+desc = "Drop report, write-side STREAM port to frontend (valid/ready): one per result with DROP set"
+width = 40
+fields = [
+  { name = "SEG_BYTES", lsb = 0,  width = 32, desc = "bytes of the whole segment seen by the port, saturating at 0xFFFFFFFF" },
+  { name = "ERR",       lsb = 32, width = 1,  desc = "a beat of the segment carried ERR" },
+  { name = "FLUSHED",   lsb = 33, width = 1,  desc = "reported early because the queue's flush input was asserted; the port keeps dropping" },
+]
+
+# ---------------------------------------------------------------------------
+# TAG encodings (movers never interpret TAG)
+# ---------------------------------------------------------------------------
+
+[tags.packet]
+desc = "Packet scheduler TAG"
+fields = [
+  { name = "SOP", lsb = 0, width = 1, desc = "first segment of a packet" },
+  { name = "EOP", lsb = 1, width = 1, desc = "last segment of a packet (informative: the stream adapter ends a packet at END)" },
+  { name = "CTX", lsb = 8, width = 8, desc = "packet context index" },
+]
+
+[tags.frame]
+desc = "Frame scheduler TAG"
+fields = [
+  { name = "PLANE", lsb = 0,  width = 2,  desc = "plane index" },
+  { name = "LINE",  lsb = 2,  width = 16, desc = "line index inside the plane" },
+  { name = "CTX",   lsb = 18, width = 6,  desc = "frame context index" },
+]
+
+[tags.queue]
+desc = "Queue engine TAG (CONTROL port)"
+fields = [
+  { name = "KIND", lsb = 0, width = 2, desc = "0 = SQ fetch, 1 = CQ write, 2 = status write" },
+  { name = "SLOT", lsb = 2, width = 16, desc = "first ring slot of the access (SQ fetch, CQ write)" },
+]

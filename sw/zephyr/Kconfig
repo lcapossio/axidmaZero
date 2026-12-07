@@ -1,0 +1,90 @@
+# axidmaZero - Zephyr module options
+# Author: Leonardo Capossio - bard0 design - hello@bard0.com
+# Copyright (c) 2026 Leonardo Capossio
+# SPDX-License-Identifier: Apache-2.0
+
+config DMA_AXIDMAZERO_LITE
+	bool "axidmaZero lite DMA"
+	default y
+	depends on DT_HAS_BARD0_AXIDMAZERO_LITE_ENABLED
+	select DMA
+	help
+	  DMA API driver for the axidmaZero lite core (docs/abi_lite.md): one
+	  TX (memory to stream, channel 0) and one RX (stream to memory,
+	  channel 1) channel, ring or direct tier, one interrupt line.
+
+if DMA_AXIDMAZERO_LITE
+
+config DMA_AXIDMAZERO_LITE_RING_BYTES
+	int "Ring storage per channel, bytes"
+	default 2048
+	help
+	  Static storage for each channel's descriptor ring (ring tier),
+	  also its alignment: a power of two at least the core's
+	  2^RING_LOG2 x 2^STRIDE_LOG2 (the default core, 256 x 64 bytes,
+	  needs 16384; 2048 holds a 32-entry ring of 64-byte slots). Init
+	  fails if the core needs more. Unused by the direct tier.
+
+config DMA_AXIDMAZERO_LITE_MANUAL_CACHE_COHERENCY
+	bool "Data cache maintenance in the driver"
+	default y if CACHE_MANAGEMENT && DCACHE
+	help
+	  Clean TX buffers and invalidate RX buffers (before submission and
+	  after completion), and maintain the rings, with the sys_cache API,
+	  as the Xilinx AXI DMA driver does with its own option. RX buffer
+	  addresses and sizes must then be cache-line aligned. Say n when
+	  DMA is coherent or the rings and buffers sit in uncached memory.
+
+config DMA_AXIDMAZERO_LITE_RX_DROP_NORES
+	bool "RX drops packets that find no buffer"
+	help
+	  Set CFG.DROP_NORES on the RX channel when the core is built with
+	  RX_DROP (LITE_INFO.RX_DROP): a packet that starts with no buffer
+	  posted is taken and dropped whole by the core, and counted in
+	  DROP_NORES, instead of held off with TREADY low (the AXI DMA's
+	  behaviour, kept when n). For a source that cannot hold traffic,
+	  such as a MAC whose FIFO would otherwise overflow mid-frame and
+	  pass on truncated frames. No effect on a core without RX_DROP.
+
+config DMA_AXIDMAZERO_LITE_IRQ_COAL_COUNT
+	int "Completion interrupt after this many completions"
+	range 1 255
+	default 1
+	help
+	  IRQ_COAL.COUNT of both channels: once armed, the completion
+	  interrupt is raised after this many completions, or after
+	  DMA_AXIDMAZERO_LITE_IRQ_COAL_AGE_US, whichever comes first.
+
+config DMA_AXIDMAZERO_LITE_IRQ_COAL_AGE_US
+	int "Completion interrupt this long after the first completion, us"
+	range 0 255
+	default 0
+	help
+	  IRQ_COAL.AGE_US of both channels: 0 raises the interrupt at the
+	  first completion. Unlike the AXI DMA's delay timer, which restarts
+	  on every packet, the age counts from the first completion since
+	  the channel was armed, so it bounds the added latency.
+
+config DMA_AXIDMAZERO_LITE_STOP_TIMEOUT_US
+	int "STOP and RESET wait, microseconds"
+	default 5000
+
+endif # DMA_AXIDMAZERO_LITE
+
+config AXIDMAZERO_QUEUE_SERVICE
+	bool "axidmaZero full-core packet queue service"
+	depends on MULTITHREADING
+	help
+	  Exclusive native TX and RX queue leases, batch submission,
+	  verified completions and queue-local stop and reset. Client
+	  drivers own the ring storage, payloads and interrupt scheduling.
+
+config AXIDMAZERO_QUEUE_MANUAL_CACHE_COHERENCY
+	bool "Maintain full-core ring cache lines in the queue service"
+	depends on AXIDMAZERO_QUEUE_SERVICE && CACHE_MANAGEMENT && DCACHE
+	default y if CACHE_MANAGEMENT && DCACHE
+	help
+	  Clean submission rings and invalidate completion and status
+	  storage with Zephyr's data cache API. Clients maintain payloads.
+
+rsource "drivers/ethernet/Kconfig.emaczero_lite"

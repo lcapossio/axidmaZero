@@ -1,0 +1,818 @@
+# axidmaZero - software/hardware ABI (single source of truth)
+# Author: Leonardo Capossio - bard0 design - hello@bard0.com
+# Copyright (c) 2026 Leonardo Capossio
+# SPDX-License-Identifier: Apache-2.0
+#
+# Everything a driver, the RTL or the reference model needs to agree on is
+# defined here once. scripts/gen_abi.py derives the C header, the Verilog
+# header and the register tables in docs/abi.md from this file; the Python
+# reference model reads it directly. Semantics live in docs/abi.md.
+#
+# ABI 0.x is frozen as docs/abi.md describes (versioning rules there); it
+# becomes 1.0 when the stage 0 freeze is signed off.
+
+[meta]
+prefix = "AXDZ"
+id = 0x4158445A            # "AXDZ", most-significant byte first
+abi_major = 0
+abi_minor = 5
+impl_rev = 0
+csr_window_bytes = 0x10000
+mgmt_base = 0x0000
+queue_base = 0x1000
+queue_stride = 0x400
+max_queues = 16
+ring_log2_min = 4          # 16 entries
+ring_log2_max = 16         # 65,536 entries
+ring_align = 64            # SQ, CQ and status record base alignment (bytes)
+status_record_bytes = 64
+moderation_unit_ns = 1000  # moderation timers count in 1 us
+
+# ---------------------------------------------------------------------------
+# Enumerations
+# ---------------------------------------------------------------------------
+
+[enums.qtype]
+desc = "Queue type, fixed at elaboration (Q_INFO.TYPE)"
+values = [
+  { name = "PKT_TX",    value = 0, desc = "packet MM2S: memory -> AXI4-Stream" },
+  { name = "PKT_RX",    value = 1, desc = "packet S2MM: AXI4-Stream -> memory" },
+  { name = "FRAME_WR",  value = 2, desc = "video frame write (capture)" },
+  { name = "FRAME_RD",  value = 3, desc = "video frame read (display)" },
+]
+
+[enums.qstate]
+desc = "Queue state (Q_STATUS.STATE)"
+values = [
+  { name = "DISABLED",   value = 0, desc = "reset state; configuration registers writable" },
+  { name = "CONFIGURED", value = 1, desc = "shadows latched by CMD_CONFIGURE; not fetching" },
+  { name = "RUNNING",    value = 2, desc = "fetching and executing SQ entries" },
+  { name = "STOPPING",   value = 3, desc = "no new entries started; in-flight work finishing" },
+  { name = "QUIESCENT",  value = 4, desc = "stopped; memory quiescent; stream at a packet/frame boundary" },
+  { name = "FAULT",      value = 5, desc = "halted by a fault; outstanding AXI work still tracked until MEM_QUIESCENT" },
+]
+
+[enums.qcmd]
+desc = "Queue command (Q_CMD write value)"
+values = [
+  { name = "NOP",       value = 0, desc = "no operation" },
+  { name = "CONFIGURE", value = 1, desc = "DISABLED -> CONFIGURED: validate and latch shadow registers" },
+  { name = "ENABLE",    value = 2, desc = "CONFIGURED or QUIESCENT -> RUNNING" },
+  { name = "STOP",      value = 3, desc = "RUNNING -> STOPPING -> QUIESCENT" },
+  { name = "RESET",     value = 4, desc = "CONFIGURED, QUIESCENT or FAULT (with MEM_QUIESCENT) -> DISABLED" },
+]
+
+[enums.opcode]
+desc = "SQ entry opcode (control[3:0])"
+values = [
+  { name = "INVALID", value = 0, desc = "never valid; catches zeroed entries" },
+  { name = "PKT",     value = 1, desc = "packet buffer (TX source or RX destination)" },
+  { name = "FRAME",   value = 2, desc = "video frame (frame queues, 128-byte entry)" },
+]
+
+[enums.errclass]
+desc = "Error class codes (CQ status[15:8], FAULT_INFO.CLASS)"
+values = [
+  { name = "NONE",            value = 0x00, fault = false, desc = "no error" },
+  { name = "BAD_FRAME",       value = 0x01, fault = false, desc = "stream error flag (emacZero terror) seen in the packet; drop it" },
+  { name = "TRUNCATED",       value = 0x02, fault = false, desc = "packet longer than buffer/limit; tail drained" },
+  { name = "ABORTED",         value = 0x03, fault = false, desc = "entry retired unexecuted or partly executed by STOP or FAULT" },
+  { name = "FRAMING",         value = 0x04, fault = false, desc = "video framing error (early/late/missing EOL, unexpected SOF)" },
+  { name = "OVERFLOW",        value = 0x05, fault = false, desc = "video input overflow during an admitted frame" },
+  { name = "DESC_MALFORMED",  value = 0x10, fault = true,  desc = "reserved bit set, bad opcode, zero length, bad SOP/EOP" },
+  { name = "DESC_UNSUPPORTED",value = 0x11, fault = true,  desc = "valid encoding the build does not support (alignment, gather, format)" },
+  { name = "BOUNDS",          value = 0x12, fault = true,  desc = "address window or address-width violation" },
+  { name = "SEQ_ILLEGAL",     value = 0x13, fault = true,  desc = "illegal doorbell (producer/consumer) advance; write ignored" },
+  { name = "CMD_ILLEGAL",     value = 0x14, fault = false, desc = "command not legal in current state; ignored (reported in Q_STATUS.CMD_ERR)" },
+  { name = "AXI_RD_PAYLOAD",  value = 0x20, fault = true,  desc = "SLVERR/DECERR on a payload read" },
+  { name = "AXI_WR_PAYLOAD",  value = 0x21, fault = true,  desc = "SLVERR/DECERR on a payload write" },
+  { name = "AXI_RD_SQ",       value = 0x22, fault = true,  desc = "SLVERR/DECERR on an SQ entry fetch" },
+  { name = "AXI_WR_CQ",       value = 0x23, fault = true,  desc = "SLVERR/DECERR on a CQ entry write (no CQ entry can report it)" },
+  { name = "AXI_WR_STATUS",   value = 0x24, fault = true,  desc = "SLVERR/DECERR on a status-record write" },
+  { name = "WATCHDOG",        value = 0x30, fault = true,  desc = "no AXI or stream progress within the watchdog limit" },
+]
+
+[enums.format]
+desc = "Frame memory format code (frame SQ format[15:0]); byte layouts defined in stage 4. bit = position in the FORMATS register; unit = LINE_BYTES of every plane must be a multiple of it; vsub = luma lines / chroma lines for 2-plane formats (luma lines must be a multiple of vsub)"
+values = [
+  { name = "RGB888",   value = 0x01, planes = 1, bit = 0,  unit = 3, desc = "packed R,G,B 8-bit" },
+  { name = "BGR888",   value = 0x02, planes = 1, bit = 1,  unit = 3, desc = "packed B,G,R 8-bit" },
+  { name = "XRGB8888", value = 0x03, planes = 1, bit = 2,  unit = 4, desc = "32-bit pixel, explicit byte map in stage 4" },
+  { name = "XBGR8888", value = 0x04, planes = 1, bit = 3,  unit = 4, desc = "32-bit pixel, explicit byte map in stage 4" },
+  { name = "YUYV",     value = 0x10, planes = 1, bit = 4,  unit = 4, desc = "packed 4:2:2 Y0 U Y1 V" },
+  { name = "UYVY",     value = 0x11, planes = 1, bit = 5,  unit = 4, desc = "packed 4:2:2 U Y0 V Y1" },
+  { name = "YUV444",   value = 0x12, planes = 1, bit = 6,  unit = 3, desc = "packed 4:4:4 8-bit" },
+  { name = "NV16",     value = 0x20, planes = 2, bit = 7,  unit = 2, vsub = 1, desc = "semi-planar 4:2:2: Y plane, interleaved UV plane" },
+  { name = "NV12",     value = 0x21, planes = 2, bit = 8,  unit = 2, vsub = 2, desc = "semi-planar 4:2:0: Y plane, UV plane with half the lines" },
+  { name = "GREY8",    value = 0x30, planes = 1, bit = 9,  unit = 1, desc = "8-bit luma/mono" },
+  { name = "RAW16",    value = 0x31, planes = 1, bit = 10, unit = 2, desc = "mono/Bayer sample in a 16-bit little-endian container" },
+]
+
+# ---------------------------------------------------------------------------
+# Capability bits (CAPS0)
+# ---------------------------------------------------------------------------
+
+[[caps]]
+name = "DRE"
+bit = 0
+desc = "byte-granular unaligned buffer addresses"
+[[caps]]
+name = "TX_GATHER"
+bit = 1
+desc = "a TX packet may span several SQ entries (SOP/EOP)"
+[[caps]]
+name = "RX_SPILL"
+bit = 2
+desc = "an RX packet may spill into several buffers (Q_CFG.RX_POLICY=SPILL)"
+[[caps]]
+name = "FRAME_WRITE"
+bit = 3
+desc = "at least one FRAME_WR queue"
+[[caps]]
+name = "FRAME_READ"
+bit = 4
+desc = "at least one FRAME_RD queue"
+[[caps]]
+name = "PAGE_LIST"
+bit = 5
+desc = "frame descriptor extension pointer with per-plane page lists"
+[[caps]]
+name = "FRAME_REPEAT"
+bit = 6
+desc = "frame read hold-last repetition"
+[[caps]]
+name = "MM2MM"
+bit = 7
+desc = "memory-to-memory queues"
+[[caps]]
+name = "SPLIT_MASTER"
+bit = 8
+desc = "separate queue and payload AXI masters"
+[[caps]]
+name = "IRQ_ROUTING"
+bit = 9
+desc = "per-queue interrupt vector routing (IRQ_ROUTEn)"
+[[caps]]
+name = "ADDR_WINDOWS"
+bit = 10
+desc = "address protection windows"
+[[caps]]
+name = "NONHALT"
+bit = 11
+desc = "Q_CFG.NONHALT: payload AXI errors reported per entry without halting"
+[[caps]]
+name = "MODERATION"
+bit = 12
+desc = "count / idle / max-age interrupt moderation"
+[[caps]]
+name = "TX_SAF"
+bit = 13
+desc = "TX store-and-forward: whole packet buffered before streaming (read errors contained)"
+[[caps]]
+name = "TIMESTAMP"
+bit = 14
+desc = "timestamps in frame CQ entries (TS_FREQ non-zero)"
+[[caps]]
+name = "RX_OFFSET"
+bit = 15
+desc = "Q_CFG.RX_OFFSET: RX packets start a few bytes into their first buffer; only with an 8- or 16-bit packet stream and a payload width of at least 32 bits, so offset 2 is always legal"
+[[caps]]
+name = "COUNTERS"
+bit = 16
+desc = "per-queue snapshot counters (queue offsets 0x100..0x14F, CNT_SNAPSHOT); COUNTER_INFO gives their width"
+[[caps]]
+name = "WATCHDOG"
+bit = 17
+desc = "hardware stall watchdog (WATCHDOG_US)"
+[[caps]]
+name = "FAULT_DETAIL"
+bit = 18
+desc = "first-fault diagnostic record (FAULT_INFO, FAULT_SEQ, FAULT_ADDR_LO/HI, SNAPSHOT)"
+[[caps]]
+name = "AXI_ATTR_RW"
+bit = 19
+desc = "programmable AXI attributes (Q_ATTR); without it the attributes are fixed (section 11)"
+[[caps]]
+name = "MAX_PACKET_RW"
+bit = 20
+desc = "runtime packet length limit (MAX_PACKET); without it the limit is MAX_LEN"
+[[caps]]
+name = "TX_METADATA"
+bit = 21
+desc = "TX SQ METADATA is checked and carried; without it TX METADATA is ignored"
+[[caps]]
+name = "EPOCH_ECHO"
+bit = 23
+desc = "EPOCH register, echoed in CQ entries and the status record; without it those fields are 0"
+
+# ---------------------------------------------------------------------------
+# Management registers (offsets from the CSR base)
+# access: RO, RW, WO (write-only command, reads 0), W1C, RWS (shadow, latched)
+# cmd = true: partial (WSTRB != 0xF) writes are ignored with no side effect
+# ---------------------------------------------------------------------------
+
+[[mgmt.reg]]
+name = "ID"
+offset = 0x000
+access = "RO"
+reset = 0x4158445A
+desc = "core identifier, ASCII AXDZ"
+
+[[mgmt.reg]]
+name = "VERSION"
+offset = 0x004
+access = "RO"
+reset = "version"
+desc = "ABI and implementation version"
+fields = [
+  { name = "IMPL_REV",  lsb = 0,  width = 16, desc = "implementation revision" },
+  { name = "ABI_MINOR", lsb = 16, width = 8,  desc = "ABI minor (compatible additions)" },
+  { name = "ABI_MAJOR", lsb = 24, width = 8,  desc = "ABI major (incompatible changes; 0 = before ABI 1.0, see the freeze in abi.md)" },
+]
+
+[[mgmt.reg]]
+name = "CAPS0"
+offset = 0x008
+access = "RO"
+reset = "param"
+desc = "capability bits (see caps table)"
+
+[[mgmt.reg]]
+name = "CAPS1"
+offset = 0x00C
+access = "RO"
+reset = 0
+desc = "reserved for more capability bits; reads 0"
+
+[[mgmt.reg]]
+name = "QUEUE_INFO"
+offset = 0x010
+access = "RO"
+reset = "param"
+desc = "queue, vector and window counts"
+fields = [
+  { name = "NUM_QUEUES",   lsb = 0,  width = 8, desc = "number of queue blocks implemented (1..16)" },
+  { name = "NUM_VECTORS",  lsb = 8,  width = 8, desc = "number of interrupt outputs (1..16)" },
+  { name = "MAX_GATHER",   lsb = 16, width = 8, desc = "max SQ entries per TX packet (1 = no gather)" },
+  { name = "NUM_WINDOWS",  lsb = 24, width = 8, desc = "number of address windows (0 = none)" },
+]
+
+[[mgmt.reg]]
+name = "BUS_INFO"
+offset = 0x014
+access = "RO"
+reset = "param"
+desc = "implemented address and data widths"
+fields = [
+  { name = "Q_ADDR_BITS",   lsb = 0,  width = 8, desc = "queue-traffic master address width (32..64)" },
+  { name = "P_ADDR_BITS",   lsb = 8,  width = 8, desc = "payload master address width (32..64)" },
+  { name = "MM_BYTES_LOG2", lsb = 16, width = 8, desc = "log2 of the payload AXI data width in bytes" },
+  { name = "ST_BYTES_LOG2", lsb = 24, width = 8, desc = "log2 of the packet stream width in bytes" },
+]
+
+[[mgmt.reg]]
+name = "RING_INFO"
+offset = 0x018
+access = "RO"
+reset = "param"
+desc = "ring limits and entry sizes"
+fields = [
+  { name = "LOG2_MIN",      lsb = 0,  width = 8, desc = "log2 of the minimum ring entries" },
+  { name = "LOG2_MAX",      lsb = 8,  width = 8, desc = "log2 of the maximum ring entries implemented" },
+  { name = "SQ_LOG2_BYTES", lsb = 16, width = 8, desc = "log2 of the packet SQ entry size (5 = 32 B)" },
+  { name = "CQ_LOG2_BYTES", lsb = 24, width = 8, desc = "log2 of the packet CQ entry size (5 = 32 B)" },
+]
+
+[[mgmt.reg]]
+name = "MAX_LEN"
+offset = 0x01C
+access = "RO"
+reset = "param"
+desc = "maximum bytes per TX SQ entry and per packet; RX LENGTH is buffer capacity and is not limited by it"
+
+[[mgmt.reg]]
+name = "DESC_INFO"
+offset = 0x020
+access = "RO"
+reset = "param"
+desc = "descriptor format revisions"
+fields = [
+  { name = "PKT_SQ_REV",   lsb = 0,  width = 8, desc = "packet SQ entry revision" },
+  { name = "PKT_CQ_REV",   lsb = 8,  width = 8, desc = "packet CQ entry revision" },
+  { name = "FRAME_SQ_REV", lsb = 16, width = 8, desc = "frame SQ entry revision (0 = no frame queues)" },
+  { name = "FRAME_CQ_REV", lsb = 24, width = 8, desc = "frame CQ entry revision (0 = no frame queues)" },
+]
+
+[[mgmt.reg]]
+name = "CLK_HZ"
+offset = 0x024
+access = "RO"
+reset = "param"
+desc = "core clock frequency in Hz (moderation timers are derived from it)"
+
+[[mgmt.reg]]
+name = "TS_FREQ"
+offset = 0x028
+access = "RO"
+reset = "param"
+desc = "timestamp counter frequency in Hz (0 = no timestamps)"
+
+[[mgmt.reg]]
+name = "FORMATS"
+offset = 0x02C
+access = "RO"
+reset = "param"
+desc = "frame formats supported by the frame queues: bit n = format with bit = n (0 = no frame queues)"
+
+[[mgmt.reg]]
+name = "FRAME_MAX_LINE_BYTES"
+offset = 0x030
+access = "RO"
+reset = "param"
+desc = "largest LINE_BYTES a frame queue accepts (0 = no frame queues)"
+
+[[mgmt.reg]]
+name = "FRAME_MAX_LINES"
+offset = 0x034
+access = "RO"
+reset = "param"
+desc = "largest LINES a frame queue accepts, at most 65536 (0 = no frame queues)"
+
+[[mgmt.reg]]
+name = "COUNTER_INFO"
+offset = 0x038
+access = "RO"
+reset = "param"
+desc = "queue counter geometry"
+fields = [
+  { name = "COUNTER_BITS", lsb = 0, width = 8, desc = "implemented bits of every queue counter, 32..64 (0 without CAPS0.COUNTERS); a counter wraps at 2^COUNTER_BITS and its bits above read 0" },
+]
+
+[[mgmt.reg]]
+name = "GLOBAL_CTRL"
+offset = 0x040
+access = "RW"
+reset = 0
+cmd = true
+desc = "global control"
+fields = [
+  { name = "IRQ_EN", lsb = 0, width = 1, desc = "global interrupt enable" },
+  { name = "RESET",  lsb = 1, width = 1, desc = "write 1: core reset (treated as ARESETn for the stream interfaces); self-clearing" },
+]
+
+[[mgmt.reg]]
+name = "GLOBAL_STATUS"
+offset = 0x044
+access = "RO"
+reset = 0
+desc = "global status"
+fields = [
+  { name = "RESET_BUSY", lsb = 0, width = 1, desc = "core reset in progress" },
+  { name = "ANY_FAULT",  lsb = 1, width = 1, desc = "some queue is in FAULT" },
+  { name = "ALL_DISABLED", lsb = 2, width = 1, desc = "every queue is DISABLED (address windows are writable)" },
+]
+
+[[mgmt.reg]]
+name = "WATCHDOG_US"
+offset = 0x04C
+access = "RW"
+cap = "WATCHDOG"
+reset = 1000000
+desc = "per-queue watchdog limit in us (0 = off): FAULT WATCHDOG after this long without progress; discarded stream beats are not progress"
+
+[[mgmt.reg]]
+name = "IRQ_PENDING"
+offset = 0x048
+access = "RO"
+reset = 0
+desc = "bit q: queue q has an enabled pending interrupt cause"
+
+[[mgmt.reg]]
+name = "IRQ_ROUTE0"
+offset = 0x050
+access = "RW"
+reset = 0
+desc = "vector for queues 0..7, 4 bits each (queue q at bits 4q+3:4q); only with CAPS0.IRQ_ROUTING"
+
+[[mgmt.reg]]
+name = "IRQ_ROUTE1"
+offset = 0x054
+access = "RW"
+reset = 0
+desc = "vector for queues 8..15, 4 bits each"
+
+[[mgmt.reg]]
+name = "SNAPSHOT"
+offset = 0x060
+access = "WO"
+cap = "FAULT_DETAIL"
+reset = 0
+cmd = true
+desc = "write 1 to bit 0: latch the fault record address for consistent 64-bit reads"
+
+[[mgmt.reg]]
+name = "FAULT_INFO"
+offset = 0x100
+access = "W1C"
+cap = "FAULT_DETAIL"
+reset = 0
+desc = "first-fault record; VALID and OVERFLOW are W1C (clearing VALID re-arms it), the other fields are read-only and keep the last record"
+fields = [
+  { name = "VALID",    lsb = 0,  width = 1, desc = "a fault is recorded" },
+  { name = "OVERFLOW", lsb = 1,  width = 1, desc = "further faults occurred while VALID (not recorded)" },
+  { name = "QUEUE",    lsb = 4,  width = 4, desc = "queue number" },
+  { name = "RESP",     lsb = 8,  width = 2, desc = "AXI response (2 = SLVERR, 3 = DECERR, 0 if not an AXI fault)" },
+  { name = "CLASS",    lsb = 16, width = 8, desc = "error class code" },
+]
+
+[[mgmt.reg]]
+name = "FAULT_SEQ"
+offset = 0x104
+access = "RO"
+cap = "FAULT_DETAIL"
+reset = 0
+desc = "SQ sequence of the faulting entry (if any)"
+
+[[mgmt.reg]]
+name = "FAULT_ADDR_LO"
+offset = 0x108
+access = "RO"
+cap = "FAULT_DETAIL"
+reset = 0
+desc = "faulting address [31:0] (snapshot)"
+
+[[mgmt.reg]]
+name = "FAULT_ADDR_HI"
+offset = 0x10C
+access = "RO"
+cap = "FAULT_DETAIL"
+reset = 0
+desc = "faulting address [63:32] (snapshot)"
+
+# Address windows: window w at 0x400 + w * 0x20 (only with CAPS0.ADDR_WINDOWS; at most 16).
+# Writable only while GLOBAL_STATUS.ALL_DISABLED; writes are ignored otherwise.
+[mgmt.window]
+base = 0x400
+stride = 0x20
+regs = [
+  { name = "BASE_LO",  offset = 0x00, access = "RW", desc = "window base [31:0]" },
+  { name = "BASE_HI",  offset = 0x04, access = "RW", desc = "window base [63:32]" },
+  { name = "LIMIT_LO", offset = 0x08, access = "RW", desc = "inclusive window limit [31:0]" },
+  { name = "LIMIT_HI", offset = 0x0C, access = "RW", desc = "inclusive window limit [63:32]" },
+  { name = "CTRL",     offset = 0x10, access = "RW", desc = "bit0 EN, bit1 READ, bit2 WRITE, bit3 QUEUE traffic, bit4 PAYLOAD traffic" },
+]
+
+# ---------------------------------------------------------------------------
+# Queue registers (offsets inside a queue block; block q at queue_base + q * queue_stride)
+# ---------------------------------------------------------------------------
+
+[[queue.reg]]
+name = "Q_INFO"
+offset = 0x000
+access = "RO"
+reset = "param"
+desc = "queue type and limits"
+fields = [
+  { name = "TYPE",     lsb = 0, width = 4, desc = "queue type (qtype)" },
+  { name = "LOG2_MAX", lsb = 8, width = 5, desc = "log2 of the maximum ring entries for this queue" },
+]
+
+[[queue.reg]]
+name = "Q_CMD"
+offset = 0x004
+access = "WO"
+reset = 0
+cmd = true
+desc = "queue command (qcmd); illegal commands are ignored and set Q_STATUS.CMD_ERR"
+
+[[queue.reg]]
+name = "Q_STATUS"
+offset = 0x008
+access = "RO"
+reset = 0
+desc = "queue state and quiescence"
+fields = [
+  { name = "STATE",            lsb = 0,  width = 3, desc = "qstate" },
+  { name = "MEM_QUIESCENT",    lsb = 4,  width = 1, desc = "no AXI work of this queue owed, outstanding or pending: frontend commands, mover commands, gather chains, drop reports (movers.md section 9)" },
+  { name = "STREAM_QUIESCENT", lsb = 5,  width = 1, desc = "stream interface idle at a packet/frame boundary" },
+  { name = "BUF_EMPTY",        lsb = 6,  width = 1, desc = "internal buffers of this queue hold no data" },
+  { name = "ARMED",            lsb = 7,  width = 1, desc = "completion notification armed (IRQ_ARM)" },
+  { name = "CMD_ERR",          lsb = 8,  width = 1, desc = "sticky: an illegal command was ignored; cleared by IRQ_STATUS.CMD_ERR W1C" },
+  { name = "RESYNC",           lsb = 9,  width = 1, desc = "input queue: discarding the stream up to the next packet end / frame start" },
+  { name = "FAULT_CLASS",      lsb = 16, width = 8, desc = "class of the fault that entered FAULT" },
+]
+
+[[queue.reg]]
+name = "Q_CFG"
+offset = 0x00C
+access = "RWS"
+reset = 0x00000100
+desc = "queue configuration (latched by CONFIGURE)"
+fields = [
+  { name = "NONHALT",   lsb = 0, width = 1, desc = "payload AXI errors are reported per entry and the queue continues (needs CAPS0.NONHALT)" },
+  { name = "RX_POLICY", lsb = 4, width = 2, desc = "RX: 0 = single buffer, truncate; 1 = spill into next buffers (needs CAPS0.RX_SPILL)" },
+  { name = "DRAIN",     lsb = 8, width = 1, desc = "RX: discard whole packets while not RUNNING or out of buffers (else backpressure)" },
+  { name = "RX_OFFSET", lsb = 12, width = 3, desc = "RX: zero bytes written before each packet in its first buffer; a multiple of the stream width and less than the payload width (needs CAPS0.RX_OFFSET)" },
+]
+
+[[queue.reg]]
+name = "SQ_BASE_LO"
+offset = 0x010
+access = "RWS"
+reset = 0
+desc = "SQ base [31:0], 64-byte aligned"
+
+[[queue.reg]]
+name = "SQ_BASE_HI"
+offset = 0x014
+access = "RWS"
+reset = 0
+desc = "SQ base [63:32]"
+
+[[queue.reg]]
+name = "CQ_BASE_LO"
+offset = 0x018
+access = "RWS"
+reset = 0
+desc = "CQ base [31:0], 64-byte aligned"
+
+[[queue.reg]]
+name = "CQ_BASE_HI"
+offset = 0x01C
+access = "RWS"
+reset = 0
+desc = "CQ base [63:32]"
+
+[[queue.reg]]
+name = "STATUS_ADDR_LO"
+offset = 0x020
+access = "RWS"
+reset = 0
+desc = "status record address [31:0], 64-byte aligned"
+
+[[queue.reg]]
+name = "STATUS_ADDR_HI"
+offset = 0x024
+access = "RWS"
+reset = 0
+desc = "status record address [63:32]"
+
+[[queue.reg]]
+name = "RING_SIZE"
+offset = 0x028
+access = "RWS"
+reset = 0x00000404
+desc = "ring sizes as log2 entries"
+fields = [
+  { name = "SQ_LOG2", lsb = 0, width = 5, desc = "log2 SQ entries" },
+  { name = "CQ_LOG2", lsb = 8, width = 5, desc = "log2 CQ entries" },
+]
+
+[[queue.reg]]
+name = "EPOCH"
+offset = 0x02C
+access = "RWS"
+cap = "EPOCH_ECHO"
+reset = 0
+desc = "queue incarnation, copied into CQ entries and the status record"
+
+[[queue.reg]]
+name = "MAX_PACKET"
+offset = 0x030
+access = "RWS"
+cap = "MAX_PACKET_RW"
+reset = 0
+desc = "packet length limit in bytes (0 = MAX_LEN)"
+
+[[queue.reg]]
+name = "Q_ATTR"
+offset = 0x034
+access = "RWS"
+cap = "AXI_ATTR_RW"
+reset = 0x00000202
+desc = "AXI attributes"
+fields = [
+  { name = "Q_CACHE", lsb = 0,  width = 4, desc = "AxCACHE for SQ/CQ/status traffic (reset 0b0010: normal non-cacheable non-bufferable); AWCACHE[0] is forced to 0 on writes" },
+  { name = "Q_PROT",  lsb = 4,  width = 3, desc = "AxPROT for SQ/CQ/status traffic" },
+  { name = "P_CACHE", lsb = 8,  width = 4, desc = "AxCACHE for payload traffic; AWCACHE[0] is forced to 0 on writes (docs/abi.md section 11)" },
+  { name = "P_PROT",  lsb = 12, width = 3, desc = "AxPROT for payload traffic" },
+  { name = "QOS",     lsb = 16, width = 4, desc = "AxQOS for all traffic of this queue" },
+]
+
+[[queue.reg]]
+name = "SQ_PRODUCER"
+offset = 0x040
+access = "RW"
+reset = 0
+cmd = true
+desc = "SQ producer doorbell (32-bit sequence); reads the last accepted value"
+
+[[queue.reg]]
+name = "SQ_CONSUMER"
+offset = 0x044
+access = "RO"
+reset = 0
+desc = "SQ fetch consumer (32-bit sequence)"
+
+[[queue.reg]]
+name = "CQ_PRODUCER"
+offset = 0x048
+access = "RO"
+reset = 0
+desc = "CQ producer (32-bit sequence) whose status write has returned its response; may trail the status record (section 5)"
+
+[[queue.reg]]
+name = "CQ_CONSUMER"
+offset = 0x04C
+access = "RW"
+reset = 0
+cmd = true
+desc = "CQ consumer doorbell (32-bit sequence): returns CQ credits"
+
+[[queue.reg]]
+name = "IRQ_ARM"
+offset = 0x050
+access = "WO"
+reset = 0
+cmd = true
+desc = "write the CQ consumer the driver has reached: arms notification; notifies at once if CQ_PRODUCER differs"
+
+[[queue.reg]]
+name = "IRQ_STATUS"
+offset = 0x054
+access = "W1C"
+reset = 0
+desc = "interrupt causes"
+fields = [
+  { name = "CQ",      lsb = 0, width = 1, desc = "completion notification (moderation fired while armed)" },
+  { name = "FAULT",   lsb = 1, width = 1, desc = "queue entered FAULT (never moderated)" },
+  { name = "CMD_ERR", lsb = 2, width = 1, desc = "illegal command ignored" },
+  { name = "STOPPED", lsb = 3, width = 1, desc = "STOP reached QUIESCENT" },
+  { name = "EVENT",   lsb = 4, width = 1, desc = "non-ownership event (frame dropped/presented); see event counters" },
+]
+
+[[queue.reg]]
+name = "IRQ_MASK"
+offset = 0x058
+access = "RW"
+reset = 0
+desc = "interrupt cause enables, same bit layout as IRQ_STATUS"
+
+[[queue.reg]]
+name = "MOD_COUNT"
+offset = 0x060
+access = "RW"
+cap = "MODERATION"
+reset = 1
+desc = "notify after this many packets/frames (0 or 1 = every one); applies only if MOD_AGE_US != 0"
+
+[[queue.reg]]
+name = "MOD_IDLE_US"
+offset = 0x064
+access = "RW"
+cap = "MODERATION"
+reset = 0
+desc = "notify after this many us without a new completion (0 = off)"
+
+[[queue.reg]]
+name = "MOD_AGE_US"
+offset = 0x068
+access = "RW"
+cap = "MODERATION"
+reset = 0
+desc = "notify when the oldest unnotified completion is this old (0 = no moderation: notify every completion)"
+
+[[queue.reg]]
+name = "CNT_SNAPSHOT"
+offset = 0x080
+access = "WO"
+reset = 0
+cmd = true
+desc = "write 1 to bit 0: latch all counters of this queue (ignored without CAPS0.COUNTERS)"
+
+[queue.counters]
+base = 0x100
+desc = "Snapshot counters, present only with CAPS0.COUNTERS (otherwise they read 0 and CNT_SNAPSHOT is ignored). Each is 64 bits in the map (LO at +0, HI at +4), COUNTER_INFO.COUNTER_BITS of them implemented, read after CNT_SNAPSHOT"
+names = [
+  { name = "PACKETS",     desc = "packets/frames completed" },
+  { name = "BYTES",       desc = "payload bytes moved" },
+  { name = "SQ_FETCHES",  desc = "SQ entries fetched" },
+  { name = "DROP_NORES",  desc = "RX packets/frames dropped for lack of buffer or CQ credit" },
+  { name = "BAD_FRAME",   desc = "entries completed with BAD_FRAME" },
+  { name = "TRUNCATED",   desc = "entries completed with TRUNCATED" },
+  { name = "FAULTS",      desc = "faults" },
+  { name = "NOTIFY",      desc = "completion notifications raised" },
+  { name = "EVENTS",      desc = "non-ownership events (frame drops, presentations)" },
+  { name = "NORES_CYCLES", desc = "RX: core clock cycles (CLK_HZ) a RUNNING queue held or dropped packet input because a packet found no SQ entry or CQ credit at its start (backpressured cycles, and every beat of a packet dropped for it); resynchronisation and truncation tails do not count" },
+]
+
+# ---------------------------------------------------------------------------
+# Descriptors (little-endian; offsets in bytes; widths in bits)
+# ---------------------------------------------------------------------------
+
+[desc.pkt_sq]
+bytes = 32
+rev = 1
+desc = "packet submission entry"
+fields = [
+  { name = "SRC_ADDR", offset = 0x00, bits = 64, desc = "TX: source buffer; RX: must be 0" },
+  { name = "DST_ADDR", offset = 0x08, bits = 64, desc = "RX: destination buffer; TX: must be 0" },
+  { name = "LENGTH",   offset = 0x10, bits = 32, desc = "TX: bytes to send; RX: buffer capacity; 0 is invalid" },
+  { name = "COOKIE",   offset = 0x14, bits = 32, desc = "opaque, returned in the CQ entry" },
+  { name = "CONTROL",  offset = 0x18, bits = 32, desc = "opcode and flags" },
+  { name = "METADATA", offset = 0x1C, bits = 32, desc = "TX: packet-constant TUSER[15:0], TID[23:16], TDEST[31:24], ignored without CAPS0.TX_METADATA; RX: must be 0" },
+]
+
+[desc.pkt_sq_control]
+desc = "packet SQ CONTROL word"
+fields = [
+  { name = "OPCODE", lsb = 0,  width = 4, desc = "opcode (PKT)" },
+  { name = "SOP",    lsb = 8,  width = 1, desc = "TX: first entry of a packet; RX: must be 0" },
+  { name = "EOP",    lsb = 9,  width = 1, desc = "TX: last entry of a packet; RX: must be 0" },
+  { name = "NOTIFY", lsb = 10, width = 1, desc = "notify on this completion regardless of moderation (if armed)" },
+]
+reserved_mask = 0xFFFFF8F0
+
+[desc.pkt_cq]
+bytes = 32
+rev = 1
+desc = "packet completion entry"
+fields = [
+  { name = "COOKIE",       offset = 0x00, bits = 32, desc = "from the SQ entry" },
+  { name = "SQ_SEQ",       offset = 0x04, bits = 32, desc = "sequence of the consumed SQ entry" },
+  { name = "ACTUAL_BYTES", offset = 0x08, bits = 32, desc = "bytes read from / stored to this buffer; on an RX entry with ERROR, bytes taken from the stream for it" },
+  { name = "PACKET_BYTES", offset = 0x0C, bits = 32, desc = "at EOF: bytes of the packet seen on the stream (saturating), else 0" },
+  { name = "METADATA",     offset = 0x10, bits = 32, desc = "RX: captured packet-constant sidebands; TX: 0" },
+  { name = "EPOCH",        offset = 0x14, bits = 32, desc = "queue epoch (0 without CAPS0.EPOCH_ECHO)" },
+  { name = "STATUS",       offset = 0x18, bits = 32, desc = "flags and error class" },
+  { name = "CQ_SEQ",       offset = 0x1C, bits = 32, desc = "sequence of this CQ entry" },
+]
+
+[desc.cq_status]
+desc = "CQ STATUS word (packet and frame)"
+fields = [
+  { name = "SOF",       lsb = 0, width = 1, desc = "packet: first buffer of a packet (TX: copy of the entry's SOP)" },
+  { name = "EOF",       lsb = 1, width = 1, desc = "packet: last buffer of a packet (TX: copy of the entry's EOP; 1 for single-buffer RX)" },
+  { name = "BAD_FRAME", lsb = 2, width = 1, desc = "stream error flag seen; drop the packet" },
+  { name = "TRUNCATED", lsb = 3, width = 1, desc = "packet tail discarded" },
+  { name = "ABORTED",   lsb = 4, width = 1, desc = "retired by STOP or FAULT" },
+  { name = "ERROR",     lsb = 5, width = 1, desc = "an error affected this entry: a fault-class error (NONHALT, or the last entry before FAULT), or a frame aborted for FRAMING or OVERFLOW while the queue stays RUNNING; CLASS holds the class" },
+  { name = "FID",       lsb = 6, width = 1, desc = "frame: field id sampled at SOF" },
+  { name = "CLASS",     lsb = 8, width = 8, desc = "error class code" },
+]
+
+[desc.status_record]
+bytes = 64
+desc = "hardware-written queue status record"
+fields = [
+  { name = "CQ_PRODUCER", offset = 0x00, bits = 32, desc = "published CQ producer; entries before it are complete and visible" },
+  { name = "SQ_CONSUMER", offset = 0x04, bits = 32, desc = "SQ fetch consumer (not a buffer-release indication)" },
+  { name = "EPOCH",       offset = 0x08, bits = 32, desc = "queue epoch (0 without CAPS0.EPOCH_ECHO)" },
+  { name = "STATE",       offset = 0x0C, bits = 32, desc = "Q_STATUS snapshot" },
+]
+
+[desc.frame_sq]
+bytes = 128
+rev = 1
+desc = "frame submission entry; plane p at 0x20 + p * 0x20"
+fields = [
+  { name = "COOKIE",   offset = 0x00, bits = 32, desc = "opaque, returned in the CQ entry" },
+  { name = "CONTROL",  offset = 0x04, bits = 32, desc = "OPCODE[3:0] = FRAME, NOTIFY[10]; others reserved" },
+  { name = "FORMAT",   offset = 0x08, bits = 32, desc = "FORMAT[15:0] format code, PLANES[23:16] plane count" },
+  { name = "FLAGS",    offset = 0x0C, bits = 32, desc = "reserved, must be 0" },
+  { name = "EXT_PTR",  offset = 0x10, bits = 64, desc = "versioned extension (page lists); must be 0 without CAPS0.PAGE_LIST" },
+  { name = "RSVD0",    offset = 0x18, bits = 64, desc = "reserved, must be 0" },
+]
+plane_base = 0x20
+plane_stride = 0x20
+planes = 3
+plane_fields = [
+  { name = "BASE",       offset = 0x00, bits = 64, desc = "plane DMA address" },
+  { name = "CAPACITY",   offset = 0x08, bits = 64, desc = "plane buffer size in bytes; span must fit" },
+  { name = "LINE_BYTES", offset = 0x10, bits = 32, desc = "bytes per line" },
+  { name = "LINES",      offset = 0x14, bits = 32, desc = "number of lines" },
+  { name = "STRIDE",     offset = 0x18, bits = 32, desc = "bytes between line starts, >= LINE_BYTES" },
+  { name = "RSVD",       offset = 0x1C, bits = 32, desc = "reserved, must be 0" },
+]
+
+[desc.frame_cq]
+bytes = 128
+rev = 1
+desc = "frame completion entry"
+fields = [
+  { name = "COOKIE",         offset = 0x00, bits = 32, desc = "from the SQ entry" },
+  { name = "SQ_SEQ",         offset = 0x04, bits = 32, desc = "sequence of the consumed SQ entry" },
+  { name = "FRAME_SEQ",      offset = 0x08, bits = 32, desc = "input frame sequence (counts dropped frames too)" },
+  { name = "STATUS",         offset = 0x0C, bits = 32, desc = "flags and error class (cq_status)" },
+  { name = "TIMESTAMP",      offset = 0x10, bits = 64, desc = "SOF timestamp (TS_FREQ units)" },
+  { name = "FIRST_ERR_LINE", offset = 0x18, bits = 32, desc = "line of the first error, 0xFFFFFFFF if none" },
+  { name = "EPOCH",          offset = 0x1C, bits = 32, desc = "queue epoch (0 without CAPS0.EPOCH_ECHO)" },
+  { name = "P0_BYTES",       offset = 0x20, bits = 64, desc = "plane 0 bytes moved (a plane span can reach (2^32-1)^2 bytes)" },
+  { name = "P1_BYTES",       offset = 0x28, bits = 64, desc = "plane 1 bytes moved" },
+  { name = "P2_BYTES",       offset = 0x30, bits = 64, desc = "plane 2 bytes moved" },
+  { name = "P0_LINES",       offset = 0x38, bits = 32, desc = "plane 0 lines moved" },
+  { name = "P1_LINES",       offset = 0x3C, bits = 32, desc = "plane 1 lines moved" },
+  { name = "P2_LINES",       offset = 0x40, bits = 32, desc = "plane 2 lines moved" },
+  { name = "DROPS",          offset = 0x44, bits = 32, desc = "frames dropped since the previous frame CQ entry (saturating)" },
+  { name = "CQ_SEQ",         offset = 0x7C, bits = 32, desc = "sequence of this CQ entry (0x48..0x7B reserved)" },
+]
