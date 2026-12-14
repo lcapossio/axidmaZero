@@ -516,8 +516,9 @@ Do not clear `COMPLETE` after arming.
   example a SpaceWire EEP instead of EOP. `TX_BAD` changes nothing else:
   the bytes sent, `RESULT` and the completion are those of the same
   packet without it. The direct tier's `LEN` reads `TX_BAD` back.
-  Without `TX_USER` the output does not exist and `TX_BAD` is reserved:
-  set, it is `DESC_MALFORMED`, as it is on RX in every build.
+  Without `TX_USER` the core's `m_axis_tuser` port is tied low and
+  `TX_BAD` is reserved: set, it is `DESC_MALFORMED`, as it is on RX in
+  every build.
 
 ## 12. RX
 
@@ -639,7 +640,7 @@ never takes the rest of an offered TX packet, needs a system reset.
 | `RX_DROP` | 0 | 0, 1 | `CFG.DROP_NORES` and `DROP_NORES` |
 | `OUTSTANDING` | 1 | 1, 2, 4 | AXI read bursts and write bursts in flight on the merged master. Above 1 the engines overlap memory round trips (next payload burst before the previous completes; ring tier: TX descriptor fetched during the previous payload read, RESULT writes awaiting their responses, the next RX packet admitted while the previous one's writes complete). Ordering and completion rules are unchanged (sections 8, 10, 13). Not visible to software |
 | `ST_BYTES_LOG2` | 0 | 0, 2 | 8-bit or 32-bit AXI4-Stream in both directions |
-| `TX_USER` | 0 | 0, 1 | TX `TUSER[0]` output driven by `CONTROL.TX_BAD` on the TLAST beat (section 11); reports ABI 0.8. A few FFs and LUTs (one bit per TX packet slot); 0 builds the core unchanged |
+| `TX_USER` | 0 | 0, 1 | TX `TUSER[0]` output driven by `CONTROL.TX_BAD` on the TLAST beat (section 11); reports ABI 0.8. 1: within a few LUTs and FFs of the same build without it (one control bit per TX packet slot). 0: post-synthesis cell counts identical to the core before `TX_USER` |
 | `PACKET_PREFETCH` | 0 | 0, 1 | Packs TX data in the existing packet RAM and stages up to eight RX descriptors. Requires 32-bit streams, the ring tier, two TX slots, and `OUTSTANDING` greater than one. |
 | `CLK_HZ` | 125000000 | a multiple of 1000000, up to 10^9 | |
 | `IMPL_REV` | 0 | 16 bits | `VERSION.IMPL_REV` |

@@ -195,8 +195,14 @@ module axidmaz_lite_tx #(
     // TX_USER {d_len_rsv, d_tx_bad, d_len} at 18:0. TX_BAD (bit 17) is a
     // flag with TX_USER and a reserved bit without (the build is then the
     // same as before TX_USER existed).
-    wire [LB+1:0] v_ctl_u = {a_ctl[17], a_ctl[16], v_len[LB-1:0]};
-    wire [CW-1:0] v_ctl   = v_ctl_u[CW-1:0];
+    wire [CW-1:0] v_ctl;
+    generate
+        if (TU != 0) begin : g_vctl_user
+            assign v_ctl = {a_ctl[17], a_ctl[16], v_len[LB-1:0]};
+        end else begin : g_vctl
+            assign v_ctl = {a_ctl[16], v_len[LB-1:0]};
+        end
+    endgenerate
     wire        v_rsv   = (RING != 0) ? ((TU != 0) ? a_ctl[31:18] != 14'd0 : a_ctl[31:17] != 15'd0)
                                       : ((TU != 0) ? a_ctl[18] : a_ctl[17]);
     wire [16:0] v_round = {1'b0, v_len} + 17'd3;
