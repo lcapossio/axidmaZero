@@ -1293,6 +1293,16 @@ async def tx_bad(dut):
         b.cons[TX] = b.prod[TX]
         assert b.sink.packets[n0:] == [d for d, _ in exp]
         assert b.sink.users[n0:] == [u for _, u in exp]
+        if not b.ring:                                  # an accepted RESET clears LEN.TX_BAD too
+            addr, _ = b.tx_buffer(8)
+            s = await b.post(TX, addr, 8 | TX_BAD)
+            await b.wait_for(lambda s=s: _done_is(b, TX, (s + 1) & 0xFFFF), "direct TX")
+            assert await b.crd(TX, "LEN") == 8 | TX_BAD, "LEN readback"
+            await b.cmd(TX, "STOP")
+            await b.wait_state(TX, "QUIESCENT")
+            await b.reset_chan(TX)
+            assert await b.crd(TX, "LEN") == 0, "LEN after RESET"
+            await b.start(TX)
         # RX: TX_BAD is not built there
         s = await b.post(RX, b.rx_buffer(64), 64 | TX_BAD)
         await expect_fault(b, RX, "DESC_MALFORMED", s)

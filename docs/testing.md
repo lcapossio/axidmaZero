@@ -119,9 +119,9 @@ The tests:
   Packets submitted with `TX_BAD` drive TX TUSER on their TLAST beat. The
   loopback carries it into RX TUSER, so those packets, and only those,
   complete `BAD`. This covers single packets at every length class,
-  truncated ones, and 200 back-to-back packets with random flags. The
-  harness counts TUSER on TLAST and off TLAST (`0x4C`); the off-TLAST
-  count must stay 0.
+  truncated ones, and back-to-back packets with random flags (200 on the
+  ring tier, 40 on the direct tier). The harness counts TUSER on TLAST
+  and off TLAST (`0x4C`); the off-TLAST count must stay 0.
 
 The same test runs against the Verilated harness: `python
 scripts/run_cosim.py --variant lite_arty` (or `lite_arty_direct`).

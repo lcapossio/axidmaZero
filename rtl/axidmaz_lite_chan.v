@@ -435,7 +435,7 @@ module axidmaz_lite_chan #(
         if (HAS_TXU) begin : g_tx_bad
             reg tx_bad_r;
             always @(posedge clk)
-                if (!rst_n)
+                if (!rst_n || ch_rst)
                     tx_bad_r <= 1'b0;
                 else if (len_ok)
                     tx_bad_r <= wr_data[17];

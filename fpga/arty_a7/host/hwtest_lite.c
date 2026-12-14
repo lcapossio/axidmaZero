@@ -202,6 +202,9 @@ static void start_ch(axdz_lite_chan_t *ch, uint32_t ring_off)
     CHECK(rc == AXDZ_OK, "enable channel %u: %d", ch->index, rc);
 }
 
+/* flow(): packets sent with TX_BAD (loopback, TX_USER builds), a bit each */
+static uint8_t flow_bad[256];
+
 /* both channels back to a running, empty state; loopback, no injection */
 static void fresh(void)
 {
@@ -209,6 +212,7 @@ static void fresh(void)
     axdz_lite_cpl_t c;
     uint32_t i;
 
+    memset(flow_bad, 0, sizeof flow_bad);    /* also after a failed tx_bad */
     har_wr(HR_ERR_LO, 0u);
     har_wr(HR_ERR_HI, 0u);
     har_wr(HR_INJECT, 0u);
@@ -294,9 +298,6 @@ static void rx_check(const axdz_lite_cpl_t *c, uint32_t i, uint32_t len, uint32_
 }
 
 typedef uint32_t (*len_fn)(uint32_t i);
-
-/* flow(): packets sent with TX_BAD (loopback, TX_USER builds), a bit each */
-static uint8_t flow_bad[256];
 
 /* n packets TX -> RX (loopback or the MAC), in order, nothing lost */
 static void flow(uint32_t n, len_fn len_of, uint32_t cap, int mac_path)
