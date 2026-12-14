@@ -64,7 +64,7 @@ module axidmaz_lite_chan #(
     output reg  [31:0] d_addr,
     output reg  [16:0] d_len,              // {FORCE_IRQ, LEN}
     output reg         d_len_rsv,          // reserved LEN bits were set
-    output reg         d_tx_bad,           // TX with TX_USER: LEN.TX_BAD
+    output wire        d_tx_bad,           // TX with TX_USER: LEN.TX_BAD
 
     // from the engine
     input  wire        cpl,                // an entry completed
@@ -280,7 +280,6 @@ module axidmaz_lite_chan #(
             d_addr    <= 32'd0;
             d_len     <= 17'd0;
             d_len_rsv <= 1'b0;
-            d_tx_bad  <= 1'b0;
             busy      <= 1'b0;
             d_valid   <= 1'b0;
             r_bytes   <= 16'd0;
@@ -335,8 +334,7 @@ module axidmaz_lite_chan #(
                 d_sub     <= 1'b1;
                 d_addr    <= addr_r;
                 d_len     <= wr_data[16:0];
-                d_len_rsv <= wr_data[31:18] != 14'd0 || (wr_data[17] && !HAS_TXU);
-                d_tx_bad  <= wr_data[17] && HAS_TXU;
+                d_len_rsv <= HAS_TXU ? wr_data[31:18] != 14'd0 : wr_data[31:17] != 15'd0;
                 busy      <= 1'b1;
                 d_valid   <= 1'b0;
                 r_bytes   <= 16'd0;
@@ -394,7 +392,8 @@ module axidmaz_lite_chan #(
         case (rd_addr)
             AXDZ_LITE_CREG_STATUS[5:0]:     rd_data = status_w;
             AXDZ_LITE_CREG_RING_BASE[5:0]:  rd_data = (RING != 0) ? ring_base : addr_r;
-            AXDZ_LITE_CREG_PROD[5:0]:       rd_data = (RING != 0) ? {16'd0, prod} : {14'd0, d_tx_bad, d_len};
+            AXDZ_LITE_CREG_PROD[5:0]:       rd_data = (RING != 0) ? {16'd0, prod} : (HAS_TXU ? {14'd0, d_tx_bad, d_len}
+                                                                                         : {15'd0, d_len});
             AXDZ_LITE_CREG_DONE[5:0]:       rd_data = {16'd0, done};
             AXDZ_LITE_CREG_IRQ_STATUS[5:0]: rd_data = {27'd0, irq_st};
             AXDZ_LITE_CREG_IRQ_MASK[5:0]:   rd_data = {27'd0, irq_mask};
@@ -430,5 +429,20 @@ module axidmaz_lite_chan #(
         end
     end
 `endif
+
+    // LEN.TX_BAD: a register only on a TX channel with TX_USER
+    generate
+        if (HAS_TXU) begin : g_tx_bad
+            reg tx_bad_r;
+            always @(posedge clk)
+                if (!rst_n)
+                    tx_bad_r <= 1'b0;
+                else if (len_ok)
+                    tx_bad_r <= wr_data[17];
+            assign d_tx_bad = tx_bad_r;
+        end else begin : g_no_tx_bad
+            assign d_tx_bad = 1'b0;
+        end
+    endgenerate
 
 endmodule

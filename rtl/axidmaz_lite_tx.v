@@ -191,19 +191,14 @@ module axidmaz_lite_tx #(
 
     // validation (docs/abi_lite.md section 11)
     wire [15:0] v_len   = a_ctl[15:0];
-    // ring: CONTROL as fetched; direct: {d_len_rsv, d_tx_bad, d_len} at 18:0.
-    // TX_BAD (bit 17) is a flag with TX_USER and a reserved bit without.
-    wire [CW-1:0] v_ctl;
-    wire        v_rsv;
-    generate
-        if (TU != 0) begin : g_vuser
-            assign v_ctl = {a_ctl[17], a_ctl[16], v_len[LB-1:0]};
-            assign v_rsv = (RING != 0) ? a_ctl[31:18] != 14'd0 : a_ctl[18];
-        end else begin : g_vnouser
-            assign v_ctl = {a_ctl[16], v_len[LB-1:0]};
-            assign v_rsv = (RING != 0) ? a_ctl[31:17] != 15'd0 : a_ctl[18] || a_ctl[17];
-        end
-    endgenerate
+    // ring: CONTROL as fetched. Direct: {d_len_rsv, d_len} at 17:0, or with
+    // TX_USER {d_len_rsv, d_tx_bad, d_len} at 18:0. TX_BAD (bit 17) is a
+    // flag with TX_USER and a reserved bit without (the build is then the
+    // same as before TX_USER existed).
+    wire [LB+1:0] v_ctl_u = {a_ctl[17], a_ctl[16], v_len[LB-1:0]};
+    wire [CW-1:0] v_ctl   = v_ctl_u[CW-1:0];
+    wire        v_rsv   = (RING != 0) ? ((TU != 0) ? a_ctl[31:18] != 14'd0 : a_ctl[31:17] != 15'd0)
+                                      : ((TU != 0) ? a_ctl[18] : a_ctl[17]);
     wire [16:0] v_round = {1'b0, v_len} + 17'd3;
     // BOUNDS: the buffer, rounded up to whole words, must not pass 2^32.
     // For a word-aligned address that is the same as the unrounded end not
@@ -405,7 +400,6 @@ module axidmaz_lite_tx #(
     reg  [LB-1:0] res_len;
     reg  [15:0] res_seq;
     reg         res_force;
-    reg         s_user;                   // TX_USER: TX_BAD of the packet being sent
     reg         w_sent;                   // RESULT beat taken
     // PIPE, ring tier: RESULT writes awaiting their B, oldest at rp_rp (entry DONE)
     localparam integer RQ  = (RING != 0) ? PIPE : 0;
@@ -422,7 +416,6 @@ module axidmaz_lite_tx #(
     localparam [31:0] STREAM_BYTES = 32'd1 << ST_BYTES_LOG2;
     assign m_axis_tvalid = send;
     assign m_axis_tlast  = last_b;
-    assign m_axis_tuser  = send && last_b && s_user;
     generate
         if (ST_BYTES_LOG2 == 0) begin : g_byte_stream
             reg [1:0] s_bi;
@@ -523,7 +516,6 @@ module axidmaz_lite_tx #(
             res_len   <= {LB{1'b0}};
             res_seq   <= 16'd0;
             res_force <= 1'b0;
-            s_user    <= 1'b0;
             wq        <= 1'b0;
             w_sent    <= 1'b0;
             rp_force  <= {OUTSTANDING{1'b0}};
@@ -643,7 +635,8 @@ module axidmaz_lite_tx #(
                         rst_q   <= R_DESC;
                     end else begin
                         a_addr  <= d_addr;
-                        a_ctl   <= {13'd0, d_len_rsv, d_tx_bad, d_len};
+                        a_ctl   <= (TU != 0) ? {13'd0, d_len_rsv, d_tx_bad, d_len}
+                                             : {14'd0, d_len_rsv, d_len};
                         rst_q   <= R_VAL;
                     end
                 end
@@ -885,7 +878,6 @@ module axidmaz_lite_tx #(
                 if (PACKED == 0)
                     buf_ra <= s_base;
                 s_cnt  <= s_ctl[rs[SIDW-1:0]][LB-1:0];
-                s_user <= (TU != 0) && s_ctl[rs[SIDW-1:0]][CW-1];
                 st     <= S_PRIME;
             end
             if (RQ != 0) begin
@@ -938,5 +930,22 @@ module axidmaz_lite_tx #(
             $error("lite_tx: admission values moved during R_VAL");
     end
 `endif
+
+    // TX_USER: the TX_BAD flag of the packet being sent, taken with its
+    // length at prime; TUSER on its TLAST beat only. Without TX_USER the
+    // output is tied low and nothing else is built.
+    generate
+        if (TU != 0) begin : g_tuser
+            reg s_user;
+            always @(posedge clk)
+                if (!rst_n || ch_rst)
+                    s_user <= 1'b0;
+                else if (prime)
+                    s_user <= s_ctl[rs[SIDW-1:0]][CW-1];
+            assign m_axis_tuser = send && last_b && s_user;
+        end else begin : g_no_tuser
+            assign m_axis_tuser = 1'b0;
+        end
+    endgenerate
 
 endmodule

@@ -845,7 +845,7 @@ static const struct {
 
 uint32_t axdz_hwtest_lite_run(const axdz_hw_ops_t *ops, uint32_t sel, uint32_t seed)
 {
-    uint32_t k;
+    volatile uint32_t k;                      /* read after longjmp() */
 
     g = ops;
     rng = seed ? seed : 1u;
