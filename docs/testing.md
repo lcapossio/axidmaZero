@@ -97,7 +97,7 @@ board's 100 MHz oscillator.
 ```
 python fpga/arty_a7/build.py --only bit-lite --tier ring     # or --tier direct; --clk-mhz 125|135
 python fpga/arty_a7/hw_test_lite.py --tier ring              # program and run every test; --clk-mhz 125|135, --outstanding 2|4
-python fpga/arty_a7/hw_test_lite.py --no-program --tests 0x17f --loops 20  # soak, without the MAC test
+python fpga/arty_a7/hw_test_lite.py --no-program --tests 0x37f --loops 20  # soak, without the MAC test
 ```
 
 The tests:
@@ -115,6 +115,13 @@ The tests:
   MAC counters checked.
 - **Latency:** 60-byte packets against a 64-clock memory round trip, the
   harness memory taking one burst at a time or four (below).
+- **TX error end (`tx_bad`):** the harness core is built with `TX_USER`.
+  Packets submitted with `TX_BAD` drive TX TUSER on their TLAST beat. The
+  loopback carries it into RX TUSER, so those packets, and only those,
+  complete `BAD`. This covers single packets at every length class,
+  truncated ones, and 200 back-to-back packets with random flags. The
+  harness counts TUSER on TLAST and off TLAST (`0x4C`); the off-TLAST
+  count must stay 0.
 
 The same test runs against the Verilated harness: `python
 scripts/run_cosim.py --variant lite_arty` (or `lite_arty_direct`).

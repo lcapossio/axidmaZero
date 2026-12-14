@@ -140,6 +140,7 @@ module axidmaz_lite_lockstep #(
     wire        p``arvalid, p``rready, p``awvalid, p``wlast, p``wvalid, p``bready;
 
     `LOCKSTEP_OUTS(n_)
+    wire        n_tuser;
     `LOCKSTEP_OUTS(g_)
 
     `define LOCKSTEP_PORTS(p) \
@@ -170,7 +171,7 @@ module axidmaz_lite_lockstep #(
         .TX_SLOTS(TX_SLOTS), .MAX_LEN(MAX_LEN), .RX_CAP_MAX(RX_CAP_MAX), .MAX_BURST(MAX_BURST),
         .RX_FIFO_WORDS(RX_FIFO_WORDS), .RX_DROP(RX_DROP), .OUTSTANDING(OUTSTANDING), .CLK_HZ(CLK_HZ),
         .IMPL_REV(IMPL_REV)
-    ) u_new (.s_axis_tkeep(1'b1), .m_axis_tkeep(), `LOCKSTEP_PORTS(n_));
+    ) u_new (.s_axis_tkeep(1'b1), .m_axis_tkeep(), .m_axis_tuser(n_tuser), `LOCKSTEP_PORTS(n_));
 
     gold_axidmaz_lite_core #(
         .DESCRIPTOR_RING(DESCRIPTOR_RING), .RING_LOG2(RING_LOG2), .DESC_STRIDE_LOG2(DESC_STRIDE_LOG2),
@@ -230,7 +231,8 @@ module axidmaz_lite_lockstep #(
                     g_arvalid, g_rready, g_awvalid, g_wvalid, g_bready};
     wire b_diff  = n_bvalid && n_bresp != g_bresp;
     wire r_diff  = n_rvalid && {n_rdata, n_rresp} != {g_rdata, g_rresp};
-    wire t_diff  = n_tvalid && {n_tdata, n_tlast} != {g_tdata, g_tlast};
+    // u_new is built without TX_USER, so its TUSER must stay low
+    wire t_diff  = n_tvalid && {n_tdata, n_tlast, n_tuser} != {g_tdata, g_tlast, 1'b0};
     wire ar_diff = n_arvalid && {n_araddr, n_arlen, n_arsize, n_arburst, n_arlock, n_arcache, n_arprot, n_arqos} !=
                                 {g_araddr, g_arlen, g_arsize, g_arburst, g_arlock, g_arcache, g_arprot, g_arqos};
     wire aw_diff = n_awvalid && {n_awaddr, n_awlen, n_awsize, n_awburst, n_awlock, n_awcache, n_awprot, n_awqos} !=

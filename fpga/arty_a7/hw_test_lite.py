@@ -9,7 +9,7 @@
     python fpga/arty_a7/hw_test_lite.py                    # ring tier, all tests
     python fpga/arty_a7/hw_test_lite.py --tier direct      # the direct-tier bitstream
     python fpga/arty_a7/hw_test_lite.py --clk-mhz 125      # the 125 (or 135) MHz build
-    python fpga/arty_a7/hw_test_lite.py --tests 0x17f      # all but the MAC/PHY test
+    python fpga/arty_a7/hw_test_lite.py --tests 0x37f      # all but the MAC/PHY test
     python fpga/arty_a7/hw_test_lite.py --no-program       # test the loaded design
     python fpga/arty_a7/hw_test_lite.py --board de25       # the DE25-Nano build (no MAC test)
 
@@ -46,7 +46,7 @@ ROOT = HERE.parents[1]
 HOST = HERE / "host"
 OUT = ROOT / "build" / "hwtest_lite"
 TESTS = {"probe": 0x1, "loopback": 0x2, "inject": 0x4, "truncate": 0x8, "fault": 0x10, "irq": 0x20,
-         "throughput": 0x40, "mac": 0x80, "latency": 0x100}
+         "throughput": 0x40, "mac": 0x80, "latency": 0x100, "tx_bad": 0x200}
 
 U32 = ctypes.c_uint32
 RD32 = ctypes.CFUNCTYPE(U32, U32)
@@ -125,7 +125,7 @@ def main() -> int:
     args = ap.parse_args()
     de25 = args.board == "de25"
     if args.tests is None:
-        args.tests = 0x1FF & ~(TESTS["mac"] if de25 else 0)
+        args.tests = 0x3FF & ~(TESTS["mac"] if de25 else 0)
 
     fhost = args.fcapz.resolve() / "host"
     if not (fhost / "fcapz").is_dir():

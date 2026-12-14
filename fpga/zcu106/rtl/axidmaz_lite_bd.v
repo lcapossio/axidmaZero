@@ -163,6 +163,7 @@ module axidmaz_lite_bd #(
 );
 
     wire unused_dma_tx_keep;
+    wire unused_dma_tx_user;
 
     axidmaz_lite_core #(
         .DESCRIPTOR_RING  (DESCRIPTOR_RING),
@@ -201,6 +202,7 @@ module axidmaz_lite_bd #(
         .m_axis_tdata   (m_axis_tdata),
         .m_axis_tkeep   (unused_dma_tx_keep),
         .m_axis_tlast   (m_axis_tlast),
+        .m_axis_tuser   (unused_dma_tx_user),
         .s_axis_tvalid  (s_axis_tvalid),
         .s_axis_tready  (s_axis_tready),
         .s_axis_tdata   (s_axis_tdata),

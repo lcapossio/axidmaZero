@@ -17,7 +17,9 @@ A compact TX/RX DMA for the same single-buffer packet workloads as
 AMD AXI DMA SG. The ring tier uses one descriptor per packet and writes
 the result back in place. The direct tier submits one transfer per
 channel through registers. Lite has a 32-bit memory port, 8- or 32-bit
-AXI4-Stream, and bare-metal, Zephyr, and Linux drivers. [Lite ABI](docs/abi_lite.md)
+AXI4-Stream, an RX error flag per packet from `TUSER`, an optional TX
+`TUSER` error end per packet (`TX_USER`, such as a SpaceWire EEP), and
+bare-metal, Zephyr, and Linux drivers. [Lite ABI](docs/abi_lite.md)
 
 ![Dark block diagram of Lite, with TX and RX channels sharing a 32-bit AXI master](docs/diagrams/lite.svg)
 

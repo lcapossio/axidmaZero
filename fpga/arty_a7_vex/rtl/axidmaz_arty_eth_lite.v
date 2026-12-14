@@ -237,6 +237,7 @@ module axidmaz_arty_eth_lite #(
     wire       rx_tvalid, rx_tready, rx_tlast, rx_terror;
 
     wire unused_dma_tx_keep;
+    wire unused_dma_tx_user;
 
     axidmaz_lite_core #(
 `include "axidmaz_arty_lite_params.vh"
@@ -266,6 +267,7 @@ module axidmaz_arty_eth_lite #(
         .m_axis_tdata   (tx_tdata),
         .m_axis_tkeep   (unused_dma_tx_keep),
         .m_axis_tlast   (tx_tlast),
+        .m_axis_tuser   (unused_dma_tx_user),
         .s_axis_tvalid  (rx_tvalid),
         .s_axis_tready  (rx_tready),
         .s_axis_tdata   (rx_tdata),

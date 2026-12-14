@@ -24,6 +24,26 @@ See the [packed-beat rules](abi_lite.md#12-rx).
 Use a bare-metal library, Linux module, or Zephyr firmware built with
 the updated Lite driver to probe an ABI 0.7 image.
 
+### Packet error flags (TUSER)
+
+Lite's RX `s_axis_tuser[0]` marks a bad packet: high on any beat, it sets
+`BAD` in that packet's result. With `TX_USER=1`, Lite also drives
+`m_axis_tuser`. It goes high only on the TLAST beat of a packet that
+software submitted with `TX_BAD` (`AXDZ_LITE_SUBMIT_TX_BAD` in the C
+driver). The build reports ABI 0.8, and `LITE_INFO.TX_USER` is set.
+Leave `TX_USER=0` and `m_axis_tuser` unconnected when the peer has no
+error end. The default build is unchanged and costs nothing.
+
+For a SpaceWire codec such as an `spw_axi_top` that ends a packet with
+EOP or EEP from TLAST and `TUSER` (0 EOP, 1 EEP), connect
+`m_axis_tuser` to its TX `tuser` and its RX `tuser` to `s_axis_tuser`.
+An incoming EEP then completes as `BAD`, and `TX_BAD` sends one. Check
+how the codec treats the TLAST beat's data. A codec that turns the TLAST
+beat into the end marker and drops its byte (`txdata = tlast ?
+{7'd0, tuser} : tdata`) needs one extra terminator byte at the end of
+every TX buffer. Otherwise it loses the last payload byte. Lite sends
+exactly `LEN` bytes and does not add that byte.
+
 For mixed frame lengths, the Lite ring tier can use `PACKET_PREFETCH=1`
 with 32-bit streams, two TX slots, and multiple outstanding bursts.
 TX shares the packet RAM across short frames. RX prefetches descriptors

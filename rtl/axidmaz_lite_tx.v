@@ -23,7 +23,9 @@
 //     beats still arrive; a queue of the requests in flight tells the R
 //     beats apart, and a slot is full at its packet's last beat.
 //   - Streamer: sends full slots in order, one byte per clock, TLAST on
-//     byte LEN. After the last handshake the ring tier writes RESULT
+//     byte LEN. With TX_USER the entry's TX_BAD flag (CONTROL / LEN bit
+//     17) drives TUSER on the TLAST beat; TUSER is low on every other
+//     beat, and always low without TX_USER (bit 17 is then reserved). After the last handshake the ring tier writes RESULT
 //     (= BYTES) and completes on an OKAY response; the direct tier
 //     completes at once. With OUTSTANDING > 1 (ring tier) the streamer
 //     moves on once the RESULT write is offered; up to OUTSTANDING of
@@ -51,7 +53,8 @@ module axidmaz_lite_tx #(
     parameter integer MAX_BURST        = 16,
     parameter integer OUTSTANDING      = 1,
     parameter integer ST_BYTES_LOG2    = 0,
-    parameter integer PACKET_PREFETCH  = 0
+    parameter integer PACKET_PREFETCH  = 0,
+    parameter integer TX_USER          = 0
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -67,6 +70,7 @@ module axidmaz_lite_tx #(
     input  wire [31:0] d_addr,
     input  wire [16:0] d_len,
     input  wire        d_len_rsv,
+    input  wire        d_tx_bad,
 
     output reg         cpl,
     output reg         cpl_force,
@@ -102,7 +106,8 @@ module axidmaz_lite_tx #(
     input  wire        m_axis_tready,
     output wire [(8 << ST_BYTES_LOG2)-1:0] m_axis_tdata,
     output wire [(1 << ST_BYTES_LOG2)-1:0] m_axis_tkeep,
-    output wire        m_axis_tlast
+    output wire        m_axis_tlast,
+    output wire        m_axis_tuser
 );
 
 `include "axidmazero_lite.vh"
@@ -116,6 +121,8 @@ module axidmaz_lite_tx #(
     localparam integer RL    = (RING != 0) ? RING_LOG2 : 1;
     localparam integer LW    = (IW > BL) ? IW : BL;               // p_left bits - 1
     localparam integer LB    = $clog2(MAX_LEN + 1);
+    localparam integer TU    = (TX_USER != 0) ? 1 : 0;
+    localparam integer CW    = LB + 1 + TU;                       // {[TX_BAD,] FORCE_IRQ, LEN}
     localparam [31:0]  MB32  = MAX_BURST;
     localparam [BL:0]  MB    = MB32[BL:0];
     localparam integer PIPE  = (OUTSTANDING > 1) ? 1 : 0;
@@ -134,6 +141,7 @@ module axidmaz_lite_tx #(
         `AXDZ_CHECK(bad_burst, MAX_BURST != 4 && MAX_BURST != 8 && MAX_BURST != 16 && MAX_BURST != 32,
                     "MAX_BURST must be 4, 8, 16 or 32")
         `AXDZ_CHECK(bad_len, MAX_LEN < 1 || MAX_LEN > 65535, "MAX_LEN must be 1..65535")
+        `AXDZ_CHECK(bad_user, TX_USER != 0 && TX_USER != 1, "TX_USER must be 0 or 1")
     endgenerate
 
     // ------------------------------------------------------------------
@@ -154,7 +162,7 @@ module axidmaz_lite_tx #(
     reg  [IW-1:0] p_idx;                  // next buffer word
     reg         p_bad;
     reg  [15:0] p_seq;
-    reg  [LB:0] p_ctl;                    // {FORCE_IRQ, validated LEN}
+    reg  [CW-1:0] p_ctl;                  // {[TX_BAD,] FORCE_IRQ, validated LEN}
     reg  [BL:0] p_bb;                     // beats of the requested burst
     reg  [SPW-1:0] ws;                       // slot being filled
     reg  [2:0]  p_out;                    // PIPE, direct: payload bursts requested, last beat not yet
@@ -175,7 +183,7 @@ module axidmaz_lite_tx #(
     reg  [2:0]  kq_cnt;
 
     reg  [NSLOT-1:0] sf;                       // slot full
-    reg  [LB:0] s_ctl  [0:NSLOT-1];
+    reg  [CW-1:0] s_ctl [0:NSLOT-1];
     reg  [15:0] s_seq  [0:NSLOT-1];
 
     wire halt = err || flt_st;
@@ -183,8 +191,19 @@ module axidmaz_lite_tx #(
 
     // validation (docs/abi_lite.md section 11)
     wire [15:0] v_len   = a_ctl[15:0];
-    wire [LB:0] v_ctl   = {a_ctl[16], v_len[LB-1:0]};
-    wire        v_rsv   = (RING != 0) ? a_ctl[31:17] != 15'd0 : a_ctl[17];
+    // ring: CONTROL as fetched; direct: {d_len_rsv, d_tx_bad, d_len} at 18:0.
+    // TX_BAD (bit 17) is a flag with TX_USER and a reserved bit without.
+    wire [CW-1:0] v_ctl;
+    wire        v_rsv;
+    generate
+        if (TU != 0) begin : g_vuser
+            assign v_ctl = {a_ctl[17], a_ctl[16], v_len[LB-1:0]};
+            assign v_rsv = (RING != 0) ? a_ctl[31:18] != 14'd0 : a_ctl[18];
+        end else begin : g_vnouser
+            assign v_ctl = {a_ctl[16], v_len[LB-1:0]};
+            assign v_rsv = (RING != 0) ? a_ctl[31:17] != 15'd0 : a_ctl[18] || a_ctl[17];
+        end
+    endgenerate
     wire [16:0] v_round = {1'b0, v_len} + 17'd3;
     // BOUNDS: the buffer, rounded up to whole words, must not pass 2^32.
     // For a word-aligned address that is the same as the unrounded end not
@@ -386,6 +405,7 @@ module axidmaz_lite_tx #(
     reg  [LB-1:0] res_len;
     reg  [15:0] res_seq;
     reg         res_force;
+    reg         s_user;                   // TX_USER: TX_BAD of the packet being sent
     reg         w_sent;                   // RESULT beat taken
     // PIPE, ring tier: RESULT writes awaiting their B, oldest at rp_rp (entry DONE)
     localparam integer RQ  = (RING != 0) ? PIPE : 0;
@@ -402,6 +422,7 @@ module axidmaz_lite_tx #(
     localparam [31:0] STREAM_BYTES = 32'd1 << ST_BYTES_LOG2;
     assign m_axis_tvalid = send;
     assign m_axis_tlast  = last_b;
+    assign m_axis_tuser  = send && last_b && s_user;
     generate
         if (ST_BYTES_LOG2 == 0) begin : g_byte_stream
             reg [1:0] s_bi;
@@ -478,7 +499,7 @@ module axidmaz_lite_tx #(
             p_idx     <= {IW{1'b0}};
             p_bad     <= 1'b0;
             p_seq     <= 16'd0;
-            p_ctl     <= {(LB+1){1'b0}};
+            p_ctl     <= {CW{1'b0}};
             p_bb      <= {(BL+1){1'b0}};
             p_out     <= 3'd0;
             p_nreq    <= 1'b0;
@@ -502,6 +523,7 @@ module axidmaz_lite_tx #(
             res_len   <= {LB{1'b0}};
             res_seq   <= 16'd0;
             res_force <= 1'b0;
+            s_user    <= 1'b0;
             wq        <= 1'b0;
             w_sent    <= 1'b0;
             rp_force  <= {OUTSTANDING{1'b0}};
@@ -621,7 +643,7 @@ module axidmaz_lite_tx #(
                         rst_q   <= R_DESC;
                     end else begin
                         a_addr  <= d_addr;
-                        a_ctl   <= {14'd0, d_len_rsv, d_len};
+                        a_ctl   <= {13'd0, d_len_rsv, d_tx_bad, d_len};
                         rst_q   <= R_VAL;
                     end
                 end
@@ -863,6 +885,7 @@ module axidmaz_lite_tx #(
                 if (PACKED == 0)
                     buf_ra <= s_base;
                 s_cnt  <= s_ctl[rs[SIDW-1:0]][LB-1:0];
+                s_user <= (TU != 0) && s_ctl[rs[SIDW-1:0]][CW-1];
                 st     <= S_PRIME;
             end
             if (RQ != 0) begin

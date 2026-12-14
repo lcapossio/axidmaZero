@@ -35,6 +35,7 @@
 #define HR_LATENCY   0x40u
 #define HR_INFLIGHT  0x44u
 #define HR_TX_LAST   0x48u
+#define HR_TX_USER   0x4Cu
 #define HARNESS_ID   0x41584C48u          /* "AXLH" */
 
 /* emacZero registers (emacZero docs/registers.md) */
@@ -247,7 +248,7 @@ static void rx_post(uint32_t cap)
         axdz_lite_doorbell(&rx);
 }
 
-static void tx_put(uint32_t i, uint32_t len)
+static void tx_put(uint32_t i, uint32_t len, uint32_t flags)
 {
     uint8_t *b = tx_buf(tx.prod);
     uint32_t k;
@@ -255,7 +256,7 @@ static void tx_put(uint32_t i, uint32_t len)
     for (k = 0; k < len; k++)
         b[k] = pkt_byte(i, k);
     AXDZ_CACHE_CLEAN(b, len);
-    rc = axdz_lite_submit(&tx, b, len, 0u, i);
+    rc = axdz_lite_submit(&tx, b, len, flags, i);
     CHECK(rc == AXDZ_OK, "TX submit %u bytes: %d", len, rc);
 }
 
@@ -294,6 +295,9 @@ static void rx_check(const axdz_lite_cpl_t *c, uint32_t i, uint32_t len, uint32_
 
 typedef uint32_t (*len_fn)(uint32_t i);
 
+/* flow(): packets sent with TX_BAD (loopback, TX_USER builds), a bit each */
+static uint8_t flow_bad[256];
+
 /* n packets TX -> RX (loopback or the MAC), in order, nothing lost */
 static void flow(uint32_t n, len_fn len_of, uint32_t cap, int mac_path)
 {
@@ -311,7 +315,7 @@ static void flow(uint32_t n, len_fn len_of, uint32_t cap, int mac_path)
               got, n, axdz_lite_state(&tx), axdz_lite_state(&rx));
         rx_post(cap);
         while (sent < n && axdz_lite_space(&tx) != 0u) {
-            tx_put(sent, lens[sent]);
+            tx_put(sent, lens[sent], flow_bad[sent] ? AXDZ_LITE_SUBMIT_TX_BAD : 0u);
             sent++;
             any = 1;
         }
@@ -324,7 +328,7 @@ static void flow(uint32_t n, len_fn len_of, uint32_t cap, int mac_path)
         }
         while (axdz_lite_poll(&rx, &c) == AXDZ_OK) {
             CHECK(got < sent, "RX packet %u before it was sent", got);
-            rx_check(&c, got, lens[got], cap, mac_path, 0u);
+            rx_check(&c, got, lens[got], cap, mac_path, flow_bad[got] ? AXDZ_LITE_DESC_RESULT_BAD_MASK : 0u);
             got++;
         }
     }
@@ -350,14 +354,14 @@ static uint32_t len_small(uint32_t i)
 }
 
 /* one packet through an idle loopback, RX result flags checked */
-static void one(uint32_t i, uint32_t len, uint32_t cap, uint32_t want_flags)
+static void one_tx(uint32_t i, uint32_t len, uint32_t cap, uint32_t tx_flags, uint32_t want_flags)
 {
     axdz_lite_cpl_t c;
     uint32_t it = 0;
     int t = 0, r = 0;
 
     rx_post(cap);
-    tx_put(i, len);
+    tx_put(i, len, tx_flags);
     axdz_lite_doorbell(&tx);
     while (!t || !r) {
         CHECK(++it < LIMIT, "packet %u stalled", i);
@@ -370,6 +374,11 @@ static void one(uint32_t i, uint32_t len, uint32_t cap, uint32_t want_flags)
             r = 1;
         }
     }
+}
+
+static void one(uint32_t i, uint32_t len, uint32_t cap, uint32_t want_flags)
+{
+    one_tx(i, len, cap, 0u, want_flags);
 }
 
 static void wait_state(axdz_lite_chan_t *ch, uint32_t st, const char *what)
@@ -452,6 +461,65 @@ static void t_inject(void)
     say("  BAD on bytes 0..99 and on the last byte, clean packets between");
 }
 
+/* the harness TUSER counters (cleared by fresh()) against the packets flagged */
+static void tx_user_seen(uint32_t bad, const char *what)
+{
+    uint32_t u = har(HR_TX_USER);
+    CHECK((u & 0xFFFFu) == bad && (u >> 16) == 0u, "%s: harness saw TUSER on %u TLAST beats and %u others, "
+          "want %u and 0", what, u & 0xFFFFu, u >> 16, bad);
+}
+
+/* TX_BAD: TUSER[0] on the TLAST beat only, looped back into RX TUSER, so the
+ * flagged packet (and no other) completes BAD */
+static void t_tx_bad(void)
+{
+    static const uint32_t lens[] = {1, 2, 3, 4, 5, 63, 64, 65, 100, ETH_MAX};
+    uint32_t k, n, bad = 0, total = 0;
+    int rc;
+
+    fresh();
+    rc = axdz_lite_check(&rx, (uint32_t)AXDZ_VIRT_TO_DMA(rx_area(0) + RX_GUARD), RX_CAP);
+    CHECK(rc == AXDZ_OK, "RX check: %d", rc);
+    rc = axdz_lite_submit(&rx, rx_area(0) + RX_GUARD, RX_CAP, AXDZ_LITE_SUBMIT_TX_BAD, 0u);
+    CHECK(rc == AXDZ_E_INVAL, "RX submit with TX_BAD: %d, want refused", rc);
+    if (!dev.tx_user) {
+        rc = axdz_lite_submit(&tx, tx_buf(0), 4u, AXDZ_LITE_SUBMIT_TX_BAD, 0u);
+        CHECK(rc == AXDZ_E_INVAL, "TX submit with TX_BAD, no TX_USER: %d, want refused", rc);
+        say("  not built (LITE_INFO.TX_USER 0): TX_BAD refused");
+        return;
+    }
+    CHECK((dev.version & AXDZ_LITE_VERSION_ABI_MINOR_MASK) >> AXDZ_LITE_VERSION_ABI_MINOR_LSB
+              == AXDZ_LITE_ABI_MINOR_TX_USER,
+          "TX_USER build reports version %#x", dev.version);
+    /* one at a time: every length flagged, then clean */
+    for (k = 0; k < sizeof lens / sizeof lens[0]; k++) {
+        one_tx(k, lens[k], RX_CAP, AXDZ_LITE_SUBMIT_TX_BAD, AXDZ_LITE_DESC_RESULT_BAD_MASK);
+        one_tx(100u + k, lens[k], RX_CAP, 0u, 0u);
+    }
+    tx_user_seen(k, "single packets");
+    total += 2u * k;
+    /* flagged and truncated by its buffer (TUSER in the discarded tail): BAD and
+     * TRUNCATED; then an exact fit */
+    fresh();
+    one_tx(200u, 100u, 64u, AXDZ_LITE_SUBMIT_TX_BAD, AXDZ_LITE_DESC_RESULT_BAD_MASK);
+    one_tx(201u, 64u, 64u, AXDZ_LITE_SUBMIT_TX_BAD, AXDZ_LITE_DESC_RESULT_BAD_MASK);
+    tx_user_seen(2u, "truncated packets");
+    total += 2u;
+    /* back to back, flags mixed */
+    fresh();
+    n = dev.ring ? 200u : 40u;
+    for (k = 0; k < n; k++) {
+        flow_bad[k] = (uint8_t)(k < 4u ? k & 1u : rnd() & 1u);
+        bad += flow_bad[k];
+    }
+    flow(n, len_mixed, RX_CAP, 0);
+    memset(flow_bad, 0, sizeof flow_bad);
+    tx_user_seen(bad, "back to back");
+    total += n;
+    say("  %u packets, %u flagged: BAD exactly on those, TUSER only on TLAST", total,
+        (uint32_t)(sizeof lens / sizeof lens[0]) + 2u + bad);
+}
+
 static void t_truncate(void)
 {
     fresh();
@@ -478,7 +546,7 @@ static void t_fault(void)
     har_wr(HR_ERR_RESP, 2u);
     har_wr(HR_ERR_LO, a);
     har_wr(HR_ERR_HI, a + 4u);
-    tx_put(0, 300u);
+    tx_put(0, 300u, 0u);
     axdz_lite_doorbell(&tx);
     wait_state(&tx, AXDZ_LITE_QSTATE_FAULT, "TX read fault");
     axdz_lite_error(&tx, &e);
@@ -500,7 +568,7 @@ static void t_fault(void)
     a = (uint32_t)AXDZ_VIRT_TO_DMA(rx_area(rx.consumed) + RX_GUARD) + 32u;
     har_wr(HR_ERR_LO, a);
     har_wr(HR_ERR_HI, a + 4u);
-    tx_put(0, 300u);
+    tx_put(0, 300u, 0u);
     axdz_lite_doorbell(&tx);
     wait_state(&rx, AXDZ_LITE_QSTATE_FAULT, "RX write fault");
     axdz_lite_error(&rx, &e);
@@ -536,18 +604,18 @@ static void t_irq(void)
     /* Over a slow bus the 255 us age runs out between single packets, so
      * the batch goes in one doorbell: the count is seen, not the wait */
     for (k = 0; g->slow_bus && k + 1u < batch; k++) {
-        tx_put(k, 100u);
+        tx_put(k, 100u, 0u);
         rx_post(RX_CAP);
     }
     for (; k + 1u < batch; k++) {
-        tx_put(k, 100u);
+        tx_put(k, 100u, 0u);
         axdz_lite_doorbell(&tx);
         for (it = 0; (creg(&tx, AXDZ_LITE_CREG_DONE) & 0xFFFFu) != k + 1u; it++)
             CHECK(it < LIMIT, "TX completion %u", k);
         CHECK(!(har(HR_STATUS) & 1u), "interrupt after %u of %u completions", k + 1u, batch);
         rx_post(RX_CAP);
     }
-    tx_put(k, 100u);
+    tx_put(k, 100u, 0u);
     axdz_lite_doorbell(&tx);
     for (it = 0; !(har(HR_STATUS) & 1u); it++)
         CHECK(it < LIMIT, "no interrupt after %u completions", batch);
@@ -577,7 +645,7 @@ static void t_throughput(void)
     if (!dev.ring)
         har_wr(HR_CLEAR, 1u);              /* the direct tier starts at its LEN write */
     for (k = 0; k < n; k++)
-        tx_put(k, ETH_MAX);
+        tx_put(k, ETH_MAX, 0u);
     if (dev.ring)
         har_wr(HR_CLEAR, 1u);              /* the ring tier at the doorbell */
     axdz_lite_doorbell(&tx);
@@ -618,7 +686,7 @@ static uint32_t lat_run(uint32_t depth, int sink, uint32_t *inflight)
     if (!sink)
         rx_post(RX_CAP);
     for (k = 0; k < n; k++)
-        tx_put(k, ETH_MIN);
+        tx_put(k, ETH_MIN, 0u);
     har_wr(HR_CLEAR, 1u);
     axdz_lite_doorbell(&tx);
     for (it = 0; har(sink ? HR_TX_PKTS : HR_RX_PKTS) != n; it++)
@@ -772,6 +840,7 @@ static const struct {
     {HW_T_THROUGHPUT, "throughput", t_throughput},
     {HW_T_MAC, "mac", t_mac},
     {HW_T_LATENCY, "latency", t_latency},
+    {HW_T_TX_BAD, "tx_bad", t_tx_bad},
 };
 
 uint32_t axdz_hwtest_lite_run(const axdz_hw_ops_t *ops, uint32_t sel, uint32_t seed)

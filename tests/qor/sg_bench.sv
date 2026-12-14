@@ -131,7 +131,7 @@ module sg_bench;
         .s_axil_rresp(rresp_l),
         .m_axis_tdata(tx_tdata), .m_axis_tkeep(tx_tkeep),
         .m_axis_tvalid(tx_tvalid),
-        .m_axis_tlast(tx_tlast),
+        .m_axis_tlast(tx_tlast), .m_axis_tuser(),
         .m_axis_tready(tx_tready),
         .s_axis_tdata(rx_tdata), .s_axis_tkeep(1'b1),
         .s_axis_tvalid(rx_tvalid),

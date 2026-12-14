@@ -27,6 +27,10 @@ has (ring or direct). Tests:
   - stop: STOP in the middle of an RX packet (ABORTED with the bytes
     taken, RESYNC until the tail's TLAST, STOPPED, QUIESCENT), STOP with
     TX idle, ENABLE resumes both.
+  - tx_bad: CONTROL.TX_BAD drives TUSER on the TLAST beat only, flagged
+    and clean packets back to back at every length class; TX_BAD where
+    it is not built (TX without TX_USER, RX) is DESC_MALFORMED. The
+    sink checks on every test that TUSER is never high off TLAST.
   - faults: a TX payload read error, an RX descriptor rejected
     (DESC_UNSUPPORTED), an RX result or payload write error, an
     illegal PROD (ring) and a malformed TX length; ERROR_INFO /
@@ -63,6 +67,7 @@ TX_PAY, RX_PAY = 0x10000, 0x80000
 GUARD = 0xA5
 HEARTBEAT_NS = 200_000
 SLVERR = 2
+TX_BAD = LITE.field_of(LITE.control, "TX_BAD").mask
 
 
 def cfield(reg, name, word):
@@ -82,12 +87,14 @@ class MemP:
 
 
 class Sink:
-    """m_axis: random TREADY; packets in arrival order."""
+    """m_axis: random TREADY; packets in arrival order, with TUSER on their
+    TLAST beat in users (TUSER off TLAST fails at once)."""
 
     def __init__(self, dut, rng):
         self.dut, self.rng = dut, rng
         self.stb = len(dut.m_axis_tdata) // 8
         self.packets, self.cur = [], bytearray()
+        self.users = []
         self.slow = 0.3
         self.taken = 0
         cocotb.start_soon(self.loop())
@@ -106,17 +113,20 @@ class Sink:
             data = int(d.m_axis_tdata.value)
             keep = int(d.m_axis_tkeep.value)
             last = one(d.m_axis_tlast)
-            beat = (data, keep, last)
+            user = one(d.m_axis_tuser)
+            beat = (data, keep, last, user)
             assert held is None or beat == held, "TX changed a stalled beat"
             held = None if ready else beat
             if ready:
                 count = keep.bit_count()
                 assert 0 < count <= self.stb and keep == (1 << count) - 1
                 assert last or count == self.stb, "partial TX beat before TLAST"
+                assert last or not user, "TX TUSER before TLAST"
                 self.cur.extend(data.to_bytes(self.stb, "little")[:count])
                 self.taken += count
                 if one(d.m_axis_tlast):
                     self.packets.append(bytes(self.cur))
+                    self.users.append(bool(user))
                     self.cur = bytearray()
 
 
@@ -173,7 +183,8 @@ class Bench:
                             max_len=g("MAX_LEN"), rx_cap_max=g("RX_CAP_MAX"), max_burst=g("MAX_BURST"),
                             rx_fifo_words=g("RX_FIFO_WORDS") or None, rx_drop=g("RX_DROP"),
                             outstanding=g("OUTSTANDING"),
-                            clk_hz=g("CLK_HZ"), impl_rev=g("IMPL_REV"), st_bytes_log2=g("ST_BYTES_LOG2"))
+                            clk_hz=g("CLK_HZ"), impl_rev=g("IMPL_REV"), st_bytes_log2=g("ST_BYTES_LOG2"),
+                            tx_user=g("TX_USER"))
         self.ring = bool(self.p.descriptor_ring)
         self.mem = Memory()
         self.axi = Axi(dut, self.mem, MemP, rng)
@@ -373,6 +384,7 @@ async def run_traffic(b, n_tx, n_rx, short=False):
     p, rng = b.p, b.rng
     sent0 = len(b.sink.packets)
     tx_exp, rx_exp = [], []                # (seq, data) / (seq, addr, cap, data, errs)
+    tx_bad = []                            # TUSER expected on each TX packet's TLAST beat
 
     async def tx_side():
         for i in range(n_tx):
@@ -381,8 +393,11 @@ async def run_traffic(b, n_tx, n_rx, short=False):
                 await reap_tx()
             addr, data = b.tx_buffer(n)
             ctl = n | (1 << 16 if rng.random() < 0.1 else 0)
+            if p.tx_user and rng.random() < 0.3:
+                ctl |= TX_BAD
             seq = await b.post(TX, addr, ctl)
             tx_exp.append((seq, data))
+            tx_bad.append(bool(ctl & TX_BAD))
             b.pend[TX].append((seq, data))
         while b.pend[TX]:
             await reap_tx()
@@ -444,6 +459,7 @@ async def run_traffic(b, n_tx, n_rx, short=False):
     mt.cancel()
     got = b.sink.packets[sent0:]
     assert [g for g in got] == [d for _, d in tx_exp], "TX stream differs"
+    assert b.sink.users[sent0:] == tx_bad, "TX TUSER differs"
 
 
 @cocotb.test()
@@ -1241,6 +1257,56 @@ async def nores(dut):
 
 async def _done_is(b, c, v):
     return await b.done(c) == v
+
+
+# ---------------------------------------------------------------------------
+@cocotb.test()
+async def tx_bad(dut):
+    b = await setup(dut)
+    await b.start(TX)
+    await b.start(RX)
+    lens = [1, 2, 3, 4, 5, 7, 8, 9, 63, 64, 65, b.p.max_len - 1, b.p.max_len]
+    if b.p.tx_user:
+        # flagged and clean back to back, both orders, every length class
+        n0 = len(b.sink.packets)
+        exp = []
+        for i, n in enumerate(lens * 2):
+            bad = (i % 3) != 1
+            while b.room(TX) == 0:
+                d = await b.done(TX)
+                while b.cons[TX] != d:
+                    b.cons[TX] = (b.cons[TX] + 1) & 0xFFFF
+                await ClockCycles(dut.clk, 4)
+            addr, data = b.tx_buffer(n)
+            seq = await b.post(TX, addr, n | (TX_BAD if bad else 0))
+            if not b.ring:
+                assert await b.crd(TX, "LEN") == n | (TX_BAD if bad else 0), "LEN readback"
+            exp.append((data, bad))
+            if not b.ring:
+                await b.wait_for(lambda s=seq: _done_is(b, TX, (s + 1) & 0xFFFF), "direct TX")
+                assert await b.result(TX, seq) == Result(n).word()
+                b.cons[TX] = (seq + 1) & 0xFFFF
+        await b.wait_for(lambda: _done_is(b, TX, b.prod[TX]), "TX drain")
+        if b.ring:                                      # the latest occupant of each slot
+            for k in range(max(0, len(exp) - b.p.entries), len(exp)):
+                assert await b.result(TX, k) == Result(len(exp[k][0])).word(), "TX RESULT with TX_BAD"
+        b.cons[TX] = b.prod[TX]
+        assert b.sink.packets[n0:] == [d for d, _ in exp]
+        assert b.sink.users[n0:] == [u for _, u in exp]
+        # RX: TX_BAD is not built there
+        s = await b.post(RX, b.rx_buffer(64), 64 | TX_BAD)
+        await expect_fault(b, RX, "DESC_MALFORMED", s)
+        await b.start(RX)
+    else:
+        n0 = len(b.sink.packets)
+        s = await b.post(TX, TX_PAY, 16 | TX_BAD)
+        if not b.ring:
+            assert not await b.crd(TX, "LEN") & TX_BAD, "TX_BAD read back where it is not built"
+        await expect_fault(b, TX, "DESC_MALFORMED", s)
+        assert len(b.sink.packets) == n0
+        await b.start(TX)
+    assert not any(b.sink.users) or b.p.tx_user
+    await run_traffic(b, 6, 6, short=True)
 
 
 # ---------------------------------------------------------------------------

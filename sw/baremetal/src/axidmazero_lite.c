@@ -111,10 +111,12 @@ int axdz_lite_probe(axdz_lite_dev_t *dev, uintptr_t base)
     if (rd32(base + AXDZ_LITE_REG_ID) != AXDZ_LITE_ID)
         return AXDZ_E_ID;
     v = rd32(base + AXDZ_LITE_REG_VERSION);
-    /* Both stream widths share the same software contract. */
+    /* Both stream widths share the same software contract; 0.8 (either
+     * width) adds TX_USER, discovered in LITE_INFO. */
     minor = field(v, AXDZ_LITE_VERSION_ABI_MINOR_MASK, AXDZ_LITE_VERSION_ABI_MINOR_LSB);
     if (field(v, AXDZ_LITE_VERSION_ABI_MAJOR_MASK, AXDZ_LITE_VERSION_ABI_MAJOR_LSB) != AXDZ_LITE_ABI_MAJOR
-        || (minor != AXDZ_LITE_ABI_MINOR && minor != AXDZ_LITE_ABI_MINOR_STREAM32))
+        || (minor != AXDZ_LITE_ABI_MINOR && minor != AXDZ_LITE_ABI_MINOR_STREAM32
+            && minor != AXDZ_LITE_ABI_MINOR_TX_USER))
         return AXDZ_E_ABI;
     dev->version = v;
     dev->caps0 = rd32(base + AXDZ_LITE_REG_CAPS0);
@@ -130,6 +132,10 @@ int axdz_lite_probe(axdz_lite_dev_t *dev, uintptr_t base)
     dev->stride_log2 = field(info, AXDZ_LITE_LITE_INFO_STRIDE_LOG2_MASK, AXDZ_LITE_LITE_INFO_STRIDE_LOG2_LSB);
     dev->tx_slots = field(info, AXDZ_LITE_LITE_INFO_TX_SLOTS_MASK, AXDZ_LITE_LITE_INFO_TX_SLOTS_LSB);
     dev->rx_drop = field(info, AXDZ_LITE_LITE_INFO_RX_DROP_MASK, AXDZ_LITE_LITE_INFO_RX_DROP_LSB);
+    dev->tx_user = field(info, AXDZ_LITE_LITE_INFO_TX_USER_MASK, AXDZ_LITE_LITE_INFO_TX_USER_LSB);
+    /* TX_USER is the ABI 0.8 addition: reported exactly by 0.8 cores */
+    if (dev->tx_user != (minor == AXDZ_LITE_ABI_MINOR_TX_USER))
+        return AXDZ_E_ABI;
     dev->max_burst = field(lim, AXDZ_LITE_LITE_LIMITS_MAX_BURST_MASK, AXDZ_LITE_LITE_LIMITS_MAX_BURST_LSB);
     dev->rx_fifo_words = field(lim, AXDZ_LITE_LITE_LIMITS_RX_FIFO_WORDS_MASK, AXDZ_LITE_LITE_LIMITS_RX_FIFO_WORDS_LSB);
     dev->rx_cap_max = field(lim, AXDZ_LITE_LITE_LIMITS_RX_CAP_MAX_MASK, AXDZ_LITE_LITE_LIMITS_RX_CAP_MAX_LSB);
@@ -417,8 +423,11 @@ int axdz_lite_submit(axdz_lite_chan_t *ch, void *buf, uint32_t len, uint32_t fla
 int axdz_lite_submit_dma(axdz_lite_chan_t *ch, uint64_t addr, uint32_t len, uint32_t flags, uint32_t cookie)
 {
     uint32_t control;
+    uint32_t allowed = AXDZ_LITE_SUBMIT_FORCE_IRQ;
 
-    if ((flags & ~AXDZ_LITE_SUBMIT_FORCE_IRQ) != 0u)
+    if (ch->index == AXDZ_LITE_CHAN_TX && ch->dev->tx_user)
+        allowed |= AXDZ_LITE_SUBMIT_TX_BAD;
+    if ((flags & ~allowed) != 0u)
         return AXDZ_E_INVAL;
     if (!entry_ok(ch, addr, len))
         return AXDZ_E_INVAL;
