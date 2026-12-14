@@ -139,6 +139,11 @@ in simulation.
 | Direct | 125 MHz | 0.182 ns | 8/8 pass, 183 s over JTAG | 0.94 bytes/clock, 943 Mb/s (one 1,514-byte packet) |
 | Direct | 135 MHz | 0.009 ns | 8/8 pass, 194 s over JTAG | 0.94 bytes/clock, 1,018 Mb/s (one 1,514-byte packet) |
 
+With `TX_USER` in the harness (2026-12-15, ABI 0.8, 100 MHz, seed 1):
+all ten tests, including `tx_bad`, pass on the ring tier (routed WNS
+0.663 ns, 1,127 s over JTAG, 0.98 bytes/clock) and the direct tier
+(0.954 ns, 285 s, 1.00 bytes/clock).
+
 The 125 and 135 MHz rows and the direct 100 MHz row are single runs
 with the MMCM clocking (2026-11-09); the ring 100 MHz row and the soak
 below predate it (the board clock straight from the oscillator). 135 MHz
