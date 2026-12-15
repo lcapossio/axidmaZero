@@ -426,7 +426,7 @@ int axdz_lite_submit_dma(axdz_lite_chan_t *ch, uint64_t addr, uint32_t len, uint
     uint32_t allowed = AXDZ_LITE_SUBMIT_FORCE_IRQ;
 
     if (ch->index == AXDZ_LITE_CHAN_TX && ch->dev->tx_user)
-        allowed |= AXDZ_LITE_SUBMIT_TX_BAD;
+        allowed |= AXDZ_LITE_SUBMIT_TLAST_TUSER;
     if ((flags & ~allowed) != 0u)
         return AXDZ_E_INVAL;
     if (!entry_ok(ch, addr, len))

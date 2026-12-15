@@ -48,8 +48,8 @@ extern "C" {
 /* axdz_lite_submit() flags */
 #define AXDZ_LITE_SUBMIT_FORCE_IRQ AXDZ_LITE_DESC_CONTROL_FORCE_IRQ_MASK
 /* TX only, needs dev->tx_user: TUSER[0] high on the packet's TLAST beat
- * (an error end, such as a SpaceWire EEP) */
-#define AXDZ_LITE_SUBMIT_TX_BAD    AXDZ_LITE_DESC_CONTROL_TX_BAD_MASK
+ * (its meaning is the peer's, such as a SpaceWire EEP) */
+#define AXDZ_LITE_SUBMIT_TLAST_TUSER AXDZ_LITE_DESC_CONTROL_TLAST_TUSER_MASK
 
 typedef struct axdz_lite_dev {
     uintptr_t base;          /* CSR window */
@@ -63,7 +63,7 @@ typedef struct axdz_lite_dev {
     uint32_t  stride_log2;   /* ring tier: descriptor slot bytes, log2 */
     uint32_t  tx_slots;
     uint32_t  rx_drop;       /* CFG.DROP_NORES is built */
-    uint32_t  tx_user;       /* TX TUSER is built: AXDZ_LITE_SUBMIT_TX_BAD (ABI 0.8) */
+    uint32_t  tx_user;       /* TX TUSER is built: AXDZ_LITE_SUBMIT_TLAST_TUSER (ABI 0.8) */
     uint32_t  max_burst;     /* beats */
     uint32_t  rx_fifo_words;
     uint32_t  rx_cap_max;    /* RX capacity limit, bytes */
@@ -162,7 +162,7 @@ uint32_t axdz_lite_space(const axdz_lite_chan_t *ch);
  * len bytes capacity (a multiple of 4, 4..rx_cap_max). buf's device address
  * is 4-byte aligned and the buffer, rounded up to whole words, stays inside
  * 32 bits. flags: AXDZ_LITE_SUBMIT_FORCE_IRQ, and on TX with dev->tx_user
- * AXDZ_LITE_SUBMIT_TX_BAD. Accepted in CONFIGURED,
+ * AXDZ_LITE_SUBMIT_TLAST_TUSER. Accepted in CONFIGURED,
  * RUNNING and QUIESCENT. An entry the core would fault on is refused with
  * AXDZ_E_INVAL instead. Ring tier: written to the ring, posted by
  * axdz_lite_doorbell(). Direct tier: submitted at once (the LEN write). */

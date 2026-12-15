@@ -28,7 +28,7 @@ builds continue to use ABI 0.6. ABI 0.8 adds the optional TX TUSER
 output (`TX_USER`, section 11), at either stream width; builds without
 it keep reporting 0.6 or 0.7. All three revisions use the same
 registers, descriptors, result codes, and driver operations; 0.8 only
-gives the `TX_BAD` control bit a meaning on TX.
+gives the `TLAST_TUSER` control bit a meaning on TX.
 
 ## Index
 
@@ -165,7 +165,7 @@ Result and fault classes (RESULT.CLASS, STATUS.RESULT_CLASS, ERROR_INFO.CLASS); 
 | `0x01` | BAD_FRAME | False | RX: the stream error flag (TUSER[0]) was set on a byte of the packet; the bytes were still written |
 | `0x02` | TRUNCATED | False | RX: the packet was longer than the buffer capacity; capacity bytes written, the rest discarded |
 | `0x03` | ABORTED | False | RX: packet cut by STOP; the prefix taken before STOP was written |
-| `0x10` | DESC_MALFORMED | True | zero length / capacity, reserved CONTROL (LEN) bits set, or TX_BAD set where it is not built (RX, or no TX_USER) |
+| `0x10` | DESC_MALFORMED | True | zero length / capacity, reserved CONTROL (LEN) bits set, or TLAST_TUSER set where it is not built (RX, or no TX_USER) |
 | `0x11` | DESC_UNSUPPORTED | True | misaligned address, TX length above MAX_LEN, RX capacity not a multiple of 4 or above RX_CAP_MAX |
 | `0x12` | BOUNDS | True | the buffer (rounded up to whole words) passes the end of the 32-bit address space |
 | `0x13` | SEQ_ILLEGAL | True | ring: PROD advanced past the ring capacity or upper bits set |
@@ -241,7 +241,7 @@ register contracts the lite core does not offer):
 | | `[20:16]` SEQ_BITS | | | | sequence width (16) |
 | | `[22:21]` TX_SLOTS | | | | TX packet buffer slots (1 or 2) |
 | | `[24:23]` DIRECT_DEPTH | | | | direct tier: transfers per channel (1); 0 in the ring tier |
-| | `[25]` TX_USER | | | | 1: TX CONTROL (LEN) bit TX_BAD drives TUSER[0] on the TLAST beat (build parameter TX_USER) |
+| | `[25]` TX_USER | | | | 1: TX CONTROL (LEN) bit TLAST_TUSER drives TUSER[0] on the TLAST beat (build parameter TX_USER) |
 | `0x040` | GLOBAL_CTRL | both | RW | 0x00000000 | global control (command) |
 | | `[0]` IRQ_EN | | | | global interrupt enable |
 | `0x044` | GLOBAL_STATUS | both | RO | 0x00000004 | global status |
@@ -289,7 +289,7 @@ Channel `c` (`chan`: TX = 0, RX = 1) at `chan_base + c * chan_stride`.
 | `0x00C` | LEN | direct | RW | 0x00000000 | writing it submits a transfer of ADDR (TX length / RX capacity); reads the last accepted value (command) |
 | | `[15:0]` LEN | | | | TX length (1..MAX_LEN) / RX capacity (multiple of 4, 4..RX_CAP_MAX) |
 | | `[16]` FORCE_IRQ | | | | raise COMPLETE on this completion, bypassing moderation (if armed) |
-| | `[17]` TX_BAD | | | | TX with LITE_INFO.TX_USER: TUSER[0] high on the packet's TLAST beat (error end, e.g. SpaceWire EEP); must be 0 otherwise (RX, or no TX_USER), else DESC_MALFORMED |
+| | `[17]` TLAST_TUSER | | | | TX with LITE_INFO.TX_USER: TUSER[0] high on the packet's TLAST beat, its meaning the stream peer's (e.g. SpaceWire EEP, Ethernet bad frame); must be 0 otherwise (RX, or no TX_USER), else DESC_MALFORMED |
 | `0x010` | DONE | both | RO | 0x00000000 | sequence after the last confirmed completion |
 | | `[15:0]` SEQ | | | | completion sequence |
 | `0x014` | IRQ_STATUS | both | W1C | 0x00000000 | interrupt causes; a cause set on the same clock as its clear stays set |
@@ -370,7 +370,7 @@ packet is taken from the stream.
 |---|---|---|
 | `[15:0]` | LEN | TX length (1..MAX_LEN) / RX capacity (multiple of 4, 4..RX_CAP_MAX) |
 | `[16]` | FORCE_IRQ | raise COMPLETE on this completion, bypassing moderation (if armed) |
-| `[17]` | TX_BAD | TX with LITE_INFO.TX_USER: TUSER[0] high on the packet's TLAST beat (error end, e.g. SpaceWire EEP); must be 0 otherwise (RX, or no TX_USER), else DESC_MALFORMED |
+| `[17]` | TLAST_TUSER | TX with LITE_INFO.TX_USER: TUSER[0] high on the packet's TLAST beat, its meaning the stream peer's (e.g. SpaceWire EEP, Ethernet bad frame); must be 0 otherwise (RX, or no TX_USER), else DESC_MALFORMED |
 | other | reserved | must be 0 (mask `0xFFFC0000`); non-zero is DESC_MALFORMED |
 <!-- END GENERATED: lite_control -->
 
@@ -511,13 +511,14 @@ Do not clear `COMPLETE` after arming.
   faults the channel and is not admitted.
 - `TX_USER` builds (`LITE_INFO.TX_USER = 1`, ABI 0.8) have a TX
   `TUSER[0]` output. It is high only on the TLAST beat of a packet whose
-  `CONTROL` (ring) or `LEN` (direct) has `TX_BAD` set, and low on every
-  other beat. It marks an error end of packet to the stream peer, for
-  example a SpaceWire EEP instead of EOP. `TX_BAD` changes nothing else:
-  the bytes sent, `RESULT` and the completion are those of the same
-  packet without it. The direct tier's `LEN` reads `TX_BAD` back.
+  `CONTROL` (ring) or `LEN` (direct) has `TLAST_TUSER` set, and low on every
+  other beat. The core gives it no meaning: that is the stream peer's.
+  Packet peers usually read it as an error end, for example a SpaceWire
+  EEP instead of EOP or an Ethernet frame sent with a bad FCS.
+  `TLAST_TUSER` changes nothing else: the bytes sent, `RESULT` and the
+  completion are those of the same packet without it. The direct tier's `LEN` reads `TLAST_TUSER` back.
   Without `TX_USER` the core's `m_axis_tuser` port is tied low and
-  `TX_BAD` is reserved: set, it is `DESC_MALFORMED`, as it is on RX in
+  `TLAST_TUSER` is reserved: set, it is `DESC_MALFORMED`, as it is on RX in
   every build.
 
 ## 12. RX
@@ -640,7 +641,7 @@ never takes the rest of an offered TX packet, needs a system reset.
 | `RX_DROP` | 0 | 0, 1 | `CFG.DROP_NORES` and `DROP_NORES` |
 | `OUTSTANDING` | 1 | 1, 2, 4 | AXI read bursts and write bursts in flight on the merged master. Above 1 the engines overlap memory round trips (next payload burst before the previous completes; ring tier: TX descriptor fetched during the previous payload read, RESULT writes awaiting their responses, the next RX packet admitted while the previous one's writes complete). Ordering and completion rules are unchanged (sections 8, 10, 13). Not visible to software |
 | `ST_BYTES_LOG2` | 0 | 0, 2 | 8-bit or 32-bit AXI4-Stream in both directions |
-| `TX_USER` | 0 | 0, 1 | TX `TUSER[0]` output driven by `CONTROL.TX_BAD` on the TLAST beat (section 11); reports ABI 0.8. 1: within a few LUTs and FFs of the same build without it (one control bit per TX packet slot). 0: post-synthesis cell counts identical to the core before `TX_USER` |
+| `TX_USER` | 0 | 0, 1 | TX `TUSER[0]` output driven by `CONTROL.TLAST_TUSER` on the TLAST beat (section 11); reports ABI 0.8. 1: within a few LUTs and FFs of the same build without it (one control bit per TX packet slot). 0: post-synthesis cell counts identical to the core before `TX_USER` |
 | `PACKET_PREFETCH` | 0 | 0, 1 | Packs TX data in the existing packet RAM and stages up to eight RX descriptors. Requires 32-bit streams, the ring tier, two TX slots, and `OUTSTANDING` greater than one. |
 | `CLK_HZ` | 125000000 | a multiple of 1000000, up to 10^9 | |
 | `IMPL_REV` | 0 | 16 bits | `VERSION.IMPL_REV` |

@@ -45,7 +45,7 @@
 //                     carries TUSER on that byte; [31] clears at that
 //                     packet's TLAST (also when it is shorter). With
 //                     TX_USER, in loopback the core's TX TUSER
-//                     (CONTROL.TX_BAD, on TLAST) is ORed into RX TUSER
+//                     (CONTROL.TLAST_TUSER, on TLAST) is ORed into RX TUSER
 //   0x10 ERR_LO   RW  DMA error window start (byte address)
 //   0x14 ERR_HI   RW  DMA error window end (exclusive)
 //   0x18 ERR_RESP RW  [1:0] response in the window (2 SLVERR, 3 DECERR)
@@ -75,7 +75,7 @@ module axidmaz_arty_lite_core #(
     parameter integer OUTSTANDING     = 1,          // lite core AXI bursts in flight: 1, 2 or 4
     parameter integer MEM_BYTES       = 131072,     // a power of two
     parameter integer CLK_HZ          = 100_000_000,
-    parameter integer TX_USER         = 1,          // lite core TX TUSER (CONTROL.TX_BAD)
+    parameter integer TX_USER         = 1,          // lite core TX TUSER (CONTROL.TLAST_TUSER)
     parameter integer PHY_RST_CYCLES  = CLK_HZ / 5  // DP83848 reset after power-on (200 ms)
 ) (
     input  wire        clk,

@@ -64,7 +64,7 @@ def test_tx_user_build_parameter():
     assert "TX_USER" not in RING.rtl_parameters()       # default builds keep their parameter list
 
 
-def test_tx_bad_validation_and_tuser():
+def test_tlast_tuser_validation_and_tuser():
     txu = LiteParams(tx_user=1)
     bad = 1 << 17
     assert validate("TX", 0x1000, bad | 60, txu) is None

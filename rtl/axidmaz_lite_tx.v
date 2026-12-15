@@ -23,7 +23,7 @@
 //     beats still arrive; a queue of the requests in flight tells the R
 //     beats apart, and a slot is full at its packet's last beat.
 //   - Streamer: sends full slots in order, one byte per clock, TLAST on
-//     byte LEN. With TX_USER the entry's TX_BAD flag (CONTROL / LEN bit
+//     byte LEN. With TX_USER the entry's TLAST_TUSER flag (CONTROL / LEN bit
 //     17) drives TUSER on the TLAST beat; TUSER is low on every other
 //     beat, and always low without TX_USER (bit 17 is then reserved). After the last handshake the ring tier writes RESULT
 //     (= BYTES) and completes on an OKAY response; the direct tier
@@ -70,7 +70,7 @@ module axidmaz_lite_tx #(
     input  wire [31:0] d_addr,
     input  wire [16:0] d_len,
     input  wire        d_len_rsv,
-    input  wire        d_tx_bad,
+    input  wire        d_tlast_tuser,
 
     output reg         cpl,
     output reg         cpl_force,
@@ -122,7 +122,7 @@ module axidmaz_lite_tx #(
     localparam integer LW    = (IW > BL) ? IW : BL;               // p_left bits - 1
     localparam integer LB    = $clog2(MAX_LEN + 1);
     localparam integer TU    = (TX_USER != 0) ? 1 : 0;
-    localparam integer CW    = LB + 1 + TU;                       // {[TX_BAD,] FORCE_IRQ, LEN}
+    localparam integer CW    = LB + 1 + TU;                       // {[TLAST_TUSER,] FORCE_IRQ, LEN}
     localparam [31:0]  MB32  = MAX_BURST;
     localparam [BL:0]  MB    = MB32[BL:0];
     localparam integer PIPE  = (OUTSTANDING > 1) ? 1 : 0;
@@ -162,7 +162,7 @@ module axidmaz_lite_tx #(
     reg  [IW-1:0] p_idx;                  // next buffer word
     reg         p_bad;
     reg  [15:0] p_seq;
-    reg  [CW-1:0] p_ctl;                  // {[TX_BAD,] FORCE_IRQ, validated LEN}
+    reg  [CW-1:0] p_ctl;                  // {[TLAST_TUSER,] FORCE_IRQ, validated LEN}
     reg  [BL:0] p_bb;                     // beats of the requested burst
     reg  [SPW-1:0] ws;                       // slot being filled
     reg  [2:0]  p_out;                    // PIPE, direct: payload bursts requested, last beat not yet
@@ -192,7 +192,7 @@ module axidmaz_lite_tx #(
     // validation (docs/abi_lite.md section 11)
     wire [15:0] v_len   = a_ctl[15:0];
     // ring: CONTROL as fetched. Direct: {d_len_rsv, d_len} at 17:0, or with
-    // TX_USER {d_len_rsv, d_tx_bad, d_len} at 18:0. TX_BAD (bit 17) is a
+    // TX_USER {d_len_rsv, d_tlast_tuser, d_len} at 18:0. TLAST_TUSER (bit 17) is a
     // flag with TX_USER and a reserved bit without (the build is then the
     // same as before TX_USER existed).
     wire [CW-1:0] v_ctl;
@@ -641,7 +641,7 @@ module axidmaz_lite_tx #(
                         rst_q   <= R_DESC;
                     end else begin
                         a_addr  <= d_addr;
-                        a_ctl   <= (TU != 0) ? {13'd0, d_len_rsv, d_tx_bad, d_len}
+                        a_ctl   <= (TU != 0) ? {13'd0, d_len_rsv, d_tlast_tuser, d_len}
                                              : {14'd0, d_len_rsv, d_len};
                         rst_q   <= R_VAL;
                     end
@@ -937,7 +937,7 @@ module axidmaz_lite_tx #(
     end
 `endif
 
-    // TX_USER: the TX_BAD flag of the packet being sent, taken with its
+    // TX_USER: the TLAST_TUSER flag of the packet being sent, taken with its
     // length at prime; TUSER on its TLAST beat only. Without TX_USER the
     // output is tied low and nothing else is built.
     generate

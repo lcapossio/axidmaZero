@@ -115,8 +115,8 @@ The tests:
   MAC counters checked.
 - **Latency:** 60-byte packets against a 64-clock memory round trip, the
   harness memory taking one burst at a time or four (below).
-- **TX error end (`tx_bad`):** the harness core is built with `TX_USER`.
-  Packets submitted with `TX_BAD` drive TX TUSER on their TLAST beat. The
+- **TX TUSER on TLAST (`tlast_tuser`):** the harness core is built with `TX_USER`.
+  Packets submitted with `TLAST_TUSER` drive TX TUSER on their TLAST beat. The
   loopback carries it into RX TUSER, so those packets, and only those,
   complete `BAD`. This covers single packets at every length class,
   truncated ones, and back-to-back packets with random flags (200 on the
@@ -140,7 +140,7 @@ in simulation.
 | Direct | 135 MHz | 0.009 ns | 8/8 pass, 194 s over JTAG | 0.94 bytes/clock, 1,018 Mb/s (one 1,514-byte packet) |
 
 With `TX_USER` in the harness (2026-12-15, ABI 0.8, 100 MHz, seed 1):
-all ten tests, including `tx_bad`, pass on the ring tier (routed WNS
+all ten tests, including `tlast_tuser`, pass on the ring tier (routed WNS
 0.663 ns, 1,127 s over JTAG, 0.98 bytes/clock) and the direct tier
 (0.954 ns, 285 s, 1.00 bytes/clock).
 

@@ -38,7 +38,7 @@ class LiteParams:
     impl_rev: int = 0
     st_bytes_log2: int = 0
     packet_prefetch: int = 0
-    tx_user: int = 0                   # CONTROL.TX_BAD drives TX TUSER[0] on TLAST
+    tx_user: int = 0                   # CONTROL.TLAST_TUSER drives TX TUSER[0] on TLAST
 
     @property
     def slots(self) -> int:
@@ -178,12 +178,12 @@ def ring_base_legal(base: int, p: LiteParams) -> bool:
 def validate(kind: str, addr: int, control: int, p: LiteParams, abi: LiteABI | None = None) -> str | None:
     """Class of the fatal error of a ring descriptor or direct submission
     (CONTROL / LEN word), or None when it is valid. Order of the checks:
-    malformed, unsupported, bounds. TX_BAD is legal only on TX in a
+    malformed, unsupported, bounds. TLAST_TUSER is legal only on TX in a
     TX_USER build."""
     abi = abi or load_lite_abi()
     length = abi.field_of(abi.control, "LEN").get(control)
-    tx_bad = abi.field_of(abi.control, "TX_BAD").get(control)
-    if control & abi.control_reserved or length == 0 or (tx_bad and not (kind == "TX" and p.tx_user)):
+    tlast_tuser = abi.field_of(abi.control, "TLAST_TUSER").get(control)
+    if control & abi.control_reserved or length == 0 or (tlast_tuser and not (kind == "TX" and p.tx_user)):
         return "DESC_MALFORMED"
     if addr % WORD:
         return "DESC_UNSUPPORTED"
@@ -282,12 +282,12 @@ def tx_result(length: int) -> Result:
 
 def tx_tuser(control: int, p: LiteParams, abi: LiteABI | None = None) -> list[bool]:
     """TUSER[0] per stream beat of a valid TX entry (section 11): low on
-    every beat but the TLAST one, which carries CONTROL.TX_BAD in a
+    every beat but the TLAST one, which carries CONTROL.TLAST_TUSER in a
     TX_USER build (always low without TX_USER)."""
     abi = abi or load_lite_abi()
     length = abi.field_of(abi.control, "LEN").get(control)
     beats = -(-length // (1 << p.st_bytes_log2))
-    flag = bool(p.tx_user and abi.field_of(abi.control, "TX_BAD").get(control))
+    flag = bool(p.tx_user and abi.field_of(abi.control, "TLAST_TUSER").get(control))
     return [False] * (beats - 1) + [flag]
 
 

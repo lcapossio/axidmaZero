@@ -46,7 +46,7 @@ ROOT = HERE.parents[1]
 HOST = HERE / "host"
 OUT = ROOT / "build" / "hwtest_lite"
 TESTS = {"probe": 0x1, "loopback": 0x2, "inject": 0x4, "truncate": 0x8, "fault": 0x10, "irq": 0x20,
-         "throughput": 0x40, "mac": 0x80, "latency": 0x100, "tx_bad": 0x200}
+         "throughput": 0x40, "mac": 0x80, "latency": 0x100, "tlast_tuser": 0x200}
 
 U32 = ctypes.c_uint32
 RD32 = ctypes.CFUNCTYPE(U32, U32)

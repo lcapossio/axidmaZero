@@ -19,7 +19,7 @@
 //     an illegal advance faults with SEQ_ILLEGAL and no sequence.
 //   - Direct tier: an accepted LEN snapshots ADDR and LEN into d_addr /
 //     d_len and pulses d_sub; the engine owns the transfer from there.
-//     LEN.TX_BAD (bit 17) is a flag only on a TX channel with TX_USER;
+//     LEN.TLAST_TUSER (bit 17) is a flag only on a TX channel with TX_USER;
 //     elsewhere it is a reserved bit (d_len_rsv) and reads 0.
 //   - Engine faults take priority over a SEQ_ILLEGAL on the same clock
 //     (the illegal PROD is acted on one clock later, with the engine's
@@ -35,7 +35,7 @@ module axidmaz_lite_chan #(
     parameter integer RING_LOG2 = 8,
     parameter integer DESC_STRIDE_LOG2 = 6,
     parameter integer RX_DROP   = 0,
-    parameter integer TX_USER   = 0        // TX: LEN.TX_BAD is built
+    parameter integer TX_USER   = 0        // TX: LEN.TLAST_TUSER is built
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -64,7 +64,7 @@ module axidmaz_lite_chan #(
     output reg  [31:0] d_addr,
     output reg  [16:0] d_len,              // {FORCE_IRQ, LEN}
     output reg         d_len_rsv,          // reserved LEN bits were set
-    output wire        d_tx_bad,           // TX with TX_USER: LEN.TX_BAD
+    output wire        d_tlast_tuser,      // TX with TX_USER: LEN.TLAST_TUSER
 
     // from the engine
     input  wire        cpl,                // an entry completed
@@ -392,7 +392,7 @@ module axidmaz_lite_chan #(
         case (rd_addr)
             AXDZ_LITE_CREG_STATUS[5:0]:     rd_data = status_w;
             AXDZ_LITE_CREG_RING_BASE[5:0]:  rd_data = (RING != 0) ? ring_base : addr_r;
-            AXDZ_LITE_CREG_PROD[5:0]:       rd_data = (RING != 0) ? {16'd0, prod} : (HAS_TXU ? {14'd0, d_tx_bad, d_len}
+            AXDZ_LITE_CREG_PROD[5:0]:       rd_data = (RING != 0) ? {16'd0, prod} : (HAS_TXU ? {14'd0, d_tlast_tuser, d_len}
                                                                                          : {15'd0, d_len});
             AXDZ_LITE_CREG_DONE[5:0]:       rd_data = {16'd0, done};
             AXDZ_LITE_CREG_IRQ_STATUS[5:0]: rd_data = {27'd0, irq_st};
@@ -430,18 +430,18 @@ module axidmaz_lite_chan #(
     end
 `endif
 
-    // LEN.TX_BAD: a register only on a TX channel with TX_USER
+    // LEN.TLAST_TUSER: a register only on a TX channel with TX_USER
     generate
-        if (HAS_TXU) begin : g_tx_bad
-            reg tx_bad_r;
+        if (HAS_TXU) begin : g_tlast_tuser
+            reg tlast_tuser_r;
             always @(posedge clk)
                 if (!rst_n || ch_rst)
-                    tx_bad_r <= 1'b0;
+                    tlast_tuser_r <= 1'b0;
                 else if (len_ok)
-                    tx_bad_r <= wr_data[17];
-            assign d_tx_bad = tx_bad_r;
-        end else begin : g_no_tx_bad
-            assign d_tx_bad = 1'b0;
+                    tlast_tuser_r <= wr_data[17];
+            assign d_tlast_tuser = tlast_tuser_r;
+        end else begin : g_no_tlast_tuser
+            assign d_tlast_tuser = 1'b0;
         end
     endgenerate
 

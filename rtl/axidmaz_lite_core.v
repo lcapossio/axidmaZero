@@ -20,7 +20,7 @@
 // the defaults (2 slots in the ring tier, 1 in the direct tier; FIFO of
 // 2 * MAX_BURST words). OUTSTANDING: AXI read and write bursts in flight
 // on the merged master (1, 2 or 4). TX_USER: the TX CONTROL / LEN bit
-// TX_BAD drives m_axis_tuser on the TLAST beat (m_axis_tuser stays low
+// TLAST_TUSER drives m_axis_tuser on the TLAST beat (m_axis_tuser stays low
 // without it). Reset is synchronous, active low.
 
 `timescale 1ns / 1ps
@@ -331,7 +331,7 @@ module axidmaz_lite_core #(
     // ------------------------------------------------------------------
     // Channels and engines
     // ------------------------------------------------------------------
-    wire        tx_run, tx_flt_st, tx_ch_rst, tx_d_sub, tx_d_rsv, tx_d_bad, tx_cfg_drop;
+    wire        tx_run, tx_flt_st, tx_ch_rst, tx_d_sub, tx_d_rsv, tx_d_tlu, tx_cfg_drop;
     wire [31:0] tx_base, tx_d_addr;
     wire [15:0] tx_prod, tx_done;
     wire [16:0] tx_d_len;
@@ -340,7 +340,7 @@ module axidmaz_lite_core #(
     wire [7:0]  tx_flt_cls;
     wire [1:0]  tx_flt_resp;
 
-    wire        rx_run, rx_flt_st, rx_ch_rst, rx_d_sub, rx_d_rsv, rx_d_bad, rx_cfg_drop;
+    wire        rx_run, rx_flt_st, rx_ch_rst, rx_d_sub, rx_d_rsv, rx_d_tlu, rx_cfg_drop;
     wire [31:0] rx_base, rx_d_addr;
     wire [15:0] rx_prod, rx_done;
     wire [16:0] rx_d_len;
@@ -358,7 +358,7 @@ module axidmaz_lite_core #(
         .rd_addr({ar_addr[5:2], 2'b00}), .rd_data(tx_rd), .tick(tick),
         .run(tx_run), .flt_st(tx_flt_st), .ch_rst(tx_ch_rst), .ring_base(tx_base), .prod(tx_prod),
         .cfg_drop(tx_cfg_drop), .done_seq(tx_done),
-        .d_sub(tx_d_sub), .d_addr(tx_d_addr), .d_len(tx_d_len), .d_len_rsv(tx_d_rsv), .d_tx_bad(tx_d_bad),
+        .d_sub(tx_d_sub), .d_addr(tx_d_addr), .d_len(tx_d_len), .d_len_rsv(tx_d_rsv), .d_tlast_tuser(tx_d_tlu),
         .cpl(tx_cpl), .cpl_force(tx_cpl_force), .cpl_bytes(tx_cpl_bytes),
         .cpl_bad(1'b0), .cpl_trunc(1'b0), .cpl_abort(1'b0),
         .flt(tx_flt), .flt_cls(tx_flt_cls), .flt_seq_v(1'b1), .flt_seq(tx_flt_seq), .flt_resp(tx_flt_resp),
@@ -375,7 +375,7 @@ module axidmaz_lite_core #(
         .rd_addr({ar_addr[5:2], 2'b00}), .rd_data(rx_rd), .tick(tick),
         .run(rx_run), .flt_st(rx_flt_st), .ch_rst(rx_ch_rst), .ring_base(rx_base), .prod(rx_prod),
         .cfg_drop(rx_cfg_drop), .done_seq(rx_done),
-        .d_sub(rx_d_sub), .d_addr(rx_d_addr), .d_len(rx_d_len), .d_len_rsv(rx_d_rsv), .d_tx_bad(rx_d_bad),
+        .d_sub(rx_d_sub), .d_addr(rx_d_addr), .d_len(rx_d_len), .d_len_rsv(rx_d_rsv), .d_tlast_tuser(rx_d_tlu),
         .cpl(rx_cpl), .cpl_force(rx_cpl_force), .cpl_bytes(rx_cpl_bytes),
         .cpl_bad(rx_cpl_bad), .cpl_trunc(rx_cpl_trunc), .cpl_abort(rx_cpl_abort),
         .flt(rx_flt), .flt_cls(rx_flt_cls), .flt_seq_v(1'b1), .flt_seq(rx_flt_seq), .flt_resp(rx_flt_resp),
@@ -399,7 +399,7 @@ module axidmaz_lite_core #(
         .clk(clk), .rst_n(rst_n),
         .run(tx_run), .flt_st(tx_flt_st), .ch_rst(tx_ch_rst), .ring_base(tx_base), .prod(tx_prod),
         .done_seq(tx_done), .d_sub(tx_d_sub), .d_addr(tx_d_addr), .d_len(tx_d_len), .d_len_rsv(tx_d_rsv),
-        .d_tx_bad(tx_d_bad),
+        .d_tlast_tuser(tx_d_tlu),
         .cpl(tx_cpl), .cpl_force(tx_cpl_force), .cpl_bytes(tx_cpl_bytes),
         .flt(tx_flt), .flt_cls(tx_flt_cls), .flt_seq(tx_flt_seq), .flt_resp(tx_flt_resp),
         .quiet(tx_quiet), .mem_quiet(tx_mq), .stream_quiet(tx_sq),
@@ -455,7 +455,7 @@ module axidmaz_lite_core #(
         .m_axi_bresp(m_axi_bresp), .m_axi_bvalid(m_axi_bvalid), .m_axi_bready(m_axi_bready)
     );
 
-    wire unused_ok = &{1'b0, ar_addr[1:0], wr_addr[1:0], tx_cfg_drop, rx_d_bad};
+    wire unused_ok = &{1'b0, ar_addr[1:0], wr_addr[1:0], tx_cfg_drop, rx_d_tlu};
 
 `ifndef SYNTHESIS
     // wr_addr / wr_data / wr_strb serve both capture and commit: no new

@@ -19,7 +19,7 @@ id = 0x4158445A            # "AXDZ", the same identifier as the full personality
 abi_major = 0
 abi_minor = 6
 abi_minor_stream32 = 7    # wide-stream build with the same descriptor format
-abi_minor_tx_user = 8     # build with TX_USER (either stream width): CONTROL.TX_BAD drives TX TUSER[0]
+abi_minor_tx_user = 8     # build with TX_USER (either stream width): CONTROL.TLAST_TUSER drives TX TUSER[0] on TLAST
 impl_rev = 0
 csr_window_bytes = 0x10000
 mgmt_base = 0x0000
@@ -74,7 +74,7 @@ values = [
   { name = "BAD_FRAME",        value = 0x01, fault = false, desc = "RX: the stream error flag (TUSER[0]) was set on a byte of the packet; the bytes were still written" },
   { name = "TRUNCATED",        value = 0x02, fault = false, desc = "RX: the packet was longer than the buffer capacity; capacity bytes written, the rest discarded" },
   { name = "ABORTED",          value = 0x03, fault = false, desc = "RX: packet cut by STOP; the prefix taken before STOP was written" },
-  { name = "DESC_MALFORMED",   value = 0x10, fault = true,  desc = "zero length / capacity, reserved CONTROL (LEN) bits set, or TX_BAD set where it is not built (RX, or no TX_USER)" },
+  { name = "DESC_MALFORMED",   value = 0x10, fault = true,  desc = "zero length / capacity, reserved CONTROL (LEN) bits set, or TLAST_TUSER set where it is not built (RX, or no TX_USER)" },
   { name = "DESC_UNSUPPORTED", value = 0x11, fault = true,  desc = "misaligned address, TX length above MAX_LEN, RX capacity not a multiple of 4 or above RX_CAP_MAX" },
   { name = "BOUNDS",           value = 0x12, fault = true,  desc = "the buffer (rounded up to whole words) passes the end of the 32-bit address space" },
   { name = "SEQ_ILLEGAL",      value = 0x13, fault = true,  desc = "ring: PROD advanced past the ring capacity or upper bits set" },
@@ -196,7 +196,7 @@ fields = [
   { name = "SEQ_BITS",        lsb = 16, width = 5, desc = "sequence width (16)" },
   { name = "TX_SLOTS",        lsb = 21, width = 2, desc = "TX packet buffer slots (1 or 2)" },
   { name = "DIRECT_DEPTH",    lsb = 23, width = 2, desc = "direct tier: transfers per channel (1); 0 in the ring tier" },
-  { name = "TX_USER",         lsb = 25, width = 1, desc = "1: TX CONTROL (LEN) bit TX_BAD drives TUSER[0] on the TLAST beat (build parameter TX_USER)" },
+  { name = "TX_USER",         lsb = 25, width = 1, desc = "1: TX CONTROL (LEN) bit TLAST_TUSER drives TUSER[0] on the TLAST beat (build parameter TX_USER)" },
 ]
 
 [[mgmt.reg]]
@@ -321,7 +321,7 @@ desc = "writing it submits a transfer of ADDR (TX length / RX capacity); reads t
 fields = [
   { name = "LEN",       lsb = 0,  width = 16, desc = "TX length (1..MAX_LEN) / RX capacity (multiple of 4, 4..RX_CAP_MAX)" },
   { name = "FORCE_IRQ", lsb = 16, width = 1,  desc = "raise COMPLETE on this completion, bypassing moderation (if armed)" },
-  { name = "TX_BAD",    lsb = 17, width = 1,  desc = "TX with LITE_INFO.TX_USER: TUSER[0] high on the packet's TLAST beat (error end, e.g. SpaceWire EEP); must be 0 otherwise (RX, or no TX_USER), else DESC_MALFORMED" },
+  { name = "TLAST_TUSER",    lsb = 17, width = 1,  desc = "TX with LITE_INFO.TX_USER: TUSER[0] high on the packet's TLAST beat, its meaning the stream peer's (e.g. SpaceWire EEP, Ethernet bad frame); must be 0 otherwise (RX, or no TX_USER), else DESC_MALFORMED" },
 ]
 
 [[chan.reg]]
@@ -461,7 +461,7 @@ desc = "ring descriptor CONTROL word"
 fields = [
   { name = "LEN",       lsb = 0,  width = 16, desc = "TX length (1..MAX_LEN) / RX capacity (multiple of 4, 4..RX_CAP_MAX)" },
   { name = "FORCE_IRQ", lsb = 16, width = 1,  desc = "raise COMPLETE on this completion, bypassing moderation (if armed)" },
-  { name = "TX_BAD",    lsb = 17, width = 1,  desc = "TX with LITE_INFO.TX_USER: TUSER[0] high on the packet's TLAST beat (error end, e.g. SpaceWire EEP); must be 0 otherwise (RX, or no TX_USER), else DESC_MALFORMED" },
+  { name = "TLAST_TUSER",    lsb = 17, width = 1,  desc = "TX with LITE_INFO.TX_USER: TUSER[0] high on the packet's TLAST beat, its meaning the stream peer's (e.g. SpaceWire EEP, Ethernet bad frame); must be 0 otherwise (RX, or no TX_USER), else DESC_MALFORMED" },
 ]
 reserved_mask = 0xFFFC0000
 

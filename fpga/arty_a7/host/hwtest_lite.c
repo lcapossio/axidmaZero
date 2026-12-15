@@ -202,8 +202,8 @@ static void start_ch(axdz_lite_chan_t *ch, uint32_t ring_off)
     CHECK(rc == AXDZ_OK, "enable channel %u: %d", ch->index, rc);
 }
 
-/* flow(): packets sent with TX_BAD (loopback, TX_USER builds), a bit each */
-static uint8_t flow_bad[256];
+/* flow(): packets sent with TLAST_TUSER (loopback, TX_USER builds), a bit each */
+static uint8_t flow_tuser[256];
 
 /* both channels back to a running, empty state; loopback, no injection */
 static void fresh(void)
@@ -212,7 +212,7 @@ static void fresh(void)
     axdz_lite_cpl_t c;
     uint32_t i;
 
-    memset(flow_bad, 0, sizeof flow_bad);    /* also after a failed tx_bad */
+    memset(flow_tuser, 0, sizeof flow_tuser);    /* also after a failed tlast_tuser */
     har_wr(HR_ERR_LO, 0u);
     har_wr(HR_ERR_HI, 0u);
     har_wr(HR_INJECT, 0u);
@@ -316,7 +316,7 @@ static void flow(uint32_t n, len_fn len_of, uint32_t cap, int mac_path)
               got, n, axdz_lite_state(&tx), axdz_lite_state(&rx));
         rx_post(cap);
         while (sent < n && axdz_lite_space(&tx) != 0u) {
-            tx_put(sent, lens[sent], flow_bad[sent] ? AXDZ_LITE_SUBMIT_TX_BAD : 0u);
+            tx_put(sent, lens[sent], flow_tuser[sent] ? AXDZ_LITE_SUBMIT_TLAST_TUSER : 0u);
             sent++;
             any = 1;
         }
@@ -329,7 +329,7 @@ static void flow(uint32_t n, len_fn len_of, uint32_t cap, int mac_path)
         }
         while (axdz_lite_poll(&rx, &c) == AXDZ_OK) {
             CHECK(got < sent, "RX packet %u before it was sent", got);
-            rx_check(&c, got, lens[got], cap, mac_path, flow_bad[got] ? AXDZ_LITE_DESC_RESULT_BAD_MASK : 0u);
+            rx_check(&c, got, lens[got], cap, mac_path, flow_tuser[got] ? AXDZ_LITE_DESC_RESULT_BAD_MASK : 0u);
             got++;
         }
     }
@@ -470,9 +470,9 @@ static void tx_user_seen(uint32_t bad, const char *what)
           "want %u and 0", what, u & 0xFFFFu, u >> 16, bad);
 }
 
-/* TX_BAD: TUSER[0] on the TLAST beat only, looped back into RX TUSER, so the
+/* TLAST_TUSER: TUSER[0] on the TLAST beat only, looped back into RX TUSER, so the
  * flagged packet (and no other) completes BAD */
-static void t_tx_bad(void)
+static void t_tlast_tuser(void)
 {
     static const uint32_t lens[] = {1, 2, 3, 4, 5, 63, 64, 65, 100, ETH_MAX};
     uint32_t k, n, bad = 0, total = 0;
@@ -481,12 +481,12 @@ static void t_tx_bad(void)
     fresh();
     rc = axdz_lite_check(&rx, (uint32_t)AXDZ_VIRT_TO_DMA(rx_area(0) + RX_GUARD), RX_CAP);
     CHECK(rc == AXDZ_OK, "RX check: %d", rc);
-    rc = axdz_lite_submit(&rx, rx_area(0) + RX_GUARD, RX_CAP, AXDZ_LITE_SUBMIT_TX_BAD, 0u);
-    CHECK(rc == AXDZ_E_INVAL, "RX submit with TX_BAD: %d, want refused", rc);
+    rc = axdz_lite_submit(&rx, rx_area(0) + RX_GUARD, RX_CAP, AXDZ_LITE_SUBMIT_TLAST_TUSER, 0u);
+    CHECK(rc == AXDZ_E_INVAL, "RX submit with TLAST_TUSER: %d, want refused", rc);
     if (!dev.tx_user) {
-        rc = axdz_lite_submit(&tx, tx_buf(0), 4u, AXDZ_LITE_SUBMIT_TX_BAD, 0u);
-        CHECK(rc == AXDZ_E_INVAL, "TX submit with TX_BAD, no TX_USER: %d, want refused", rc);
-        say("  not built (LITE_INFO.TX_USER 0): TX_BAD refused");
+        rc = axdz_lite_submit(&tx, tx_buf(0), 4u, AXDZ_LITE_SUBMIT_TLAST_TUSER, 0u);
+        CHECK(rc == AXDZ_E_INVAL, "TX submit with TLAST_TUSER, no TX_USER: %d, want refused", rc);
+        say("  not built (LITE_INFO.TX_USER 0): TLAST_TUSER refused");
         return;
     }
     CHECK((dev.version & AXDZ_LITE_VERSION_ABI_MINOR_MASK) >> AXDZ_LITE_VERSION_ABI_MINOR_LSB
@@ -494,7 +494,7 @@ static void t_tx_bad(void)
           "TX_USER build reports version %#x", dev.version);
     /* one at a time: every length flagged, then clean */
     for (k = 0; k < sizeof lens / sizeof lens[0]; k++) {
-        one_tx(k, lens[k], RX_CAP, AXDZ_LITE_SUBMIT_TX_BAD, AXDZ_LITE_DESC_RESULT_BAD_MASK);
+        one_tx(k, lens[k], RX_CAP, AXDZ_LITE_SUBMIT_TLAST_TUSER, AXDZ_LITE_DESC_RESULT_BAD_MASK);
         one_tx(100u + k, lens[k], RX_CAP, 0u, 0u);
     }
     tx_user_seen(k, "single packets");
@@ -502,19 +502,19 @@ static void t_tx_bad(void)
     /* flagged and truncated by its buffer (TUSER in the discarded tail): BAD and
      * TRUNCATED; then an exact fit */
     fresh();
-    one_tx(200u, 100u, 64u, AXDZ_LITE_SUBMIT_TX_BAD, AXDZ_LITE_DESC_RESULT_BAD_MASK);
-    one_tx(201u, 64u, 64u, AXDZ_LITE_SUBMIT_TX_BAD, AXDZ_LITE_DESC_RESULT_BAD_MASK);
+    one_tx(200u, 100u, 64u, AXDZ_LITE_SUBMIT_TLAST_TUSER, AXDZ_LITE_DESC_RESULT_BAD_MASK);
+    one_tx(201u, 64u, 64u, AXDZ_LITE_SUBMIT_TLAST_TUSER, AXDZ_LITE_DESC_RESULT_BAD_MASK);
     tx_user_seen(2u, "truncated packets");
     total += 2u;
     /* back to back, flags mixed */
     fresh();
     n = dev.ring ? 200u : 40u;
     for (k = 0; k < n; k++) {
-        flow_bad[k] = (uint8_t)(k < 4u ? k & 1u : rnd() & 1u);
-        bad += flow_bad[k];
+        flow_tuser[k] = (uint8_t)(k < 4u ? k & 1u : rnd() & 1u);
+        bad += flow_tuser[k];
     }
     flow(n, len_mixed, RX_CAP, 0);
-    memset(flow_bad, 0, sizeof flow_bad);
+    memset(flow_tuser, 0, sizeof flow_tuser);
     tx_user_seen(bad, "back to back");
     total += n;
     say("  %u packets, %u flagged: BAD exactly on those, TUSER only on TLAST", total,
@@ -841,7 +841,7 @@ static const struct {
     {HW_T_THROUGHPUT, "throughput", t_throughput},
     {HW_T_MAC, "mac", t_mac},
     {HW_T_LATENCY, "latency", t_latency},
-    {HW_T_TX_BAD, "tx_bad", t_tx_bad},
+    {HW_T_TLAST_TUSER, "tlast_tuser", t_tlast_tuser},
 };
 
 uint32_t axdz_hwtest_lite_run(const axdz_hw_ops_t *ops, uint32_t sel, uint32_t seed)
