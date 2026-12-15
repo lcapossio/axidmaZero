@@ -49,8 +49,10 @@ its own in both directions:
   TX buffer (`LEN` is the payload plus one; `LEN = 1` sends an empty
   packet). Lite sends exactly `LEN` bytes and does not add that byte.
 - RX: the EOP or EEP arrives as a final byte of its own (0x00 or 0x01,
-  with TUSER for an EEP). The received length is the payload plus one:
-  leave room for that byte (RX capacity is a multiple of 4) and drop it.
+  with TUSER for an EEP). A complete packet's length is the payload plus
+  one: leave room for that byte (RX capacity is a multiple of 4) and
+  drop it only from a packet that is neither `TRUNCATED` nor `ABORTED`.
+  A truncated packet holds payload only.
 
 The codec handles some packet ends that Lite cannot see:
 
@@ -60,9 +62,12 @@ The codec handles some packet ends that Lite cannot see:
   Lite reports the packet sent; read the codec's link and error status.
 - A codec reset in an RX packet: spw_reloaded's `spwstream` does not
   add an EEP, so the partial packet runs into the next one, which then
-  completes without `BAD`. Reset Lite's RX channel with the codec (it
-  then discards up to the next end marker, so the next packet is lost
-  too), or have the codec end the packet with an EEP on reset.
+  completes without `BAD`. Either have the codec end the packet with an
+  EEP on reset, or stop Lite's RX channel with the codec: `STOP`, wait
+  for `QUIESCENT`, take the `ABORTED` completion (the fragment), then
+  `RESET` and start the channel again ([Lite ABI](abi_lite.md) section
+  13; `RESET` is refused while the channel runs). Lite then discards up
+  to the next end marker (`RESYNC`), so the next packet is lost too.
 - SpaceWire packets have no length limit. Lite truncates an RX packet
   longer than its buffer (`TRUNCATED`, and `BAD` if the EEP fell in the
   discarded tail), and a TX `LEN` above `MAX_LEN` is

@@ -105,7 +105,8 @@ typedef struct axdz_lite_error {
 /* --- device ------------------------------------------------------------- */
 /* AXDZ_PERSONALITY_FULL or _LITE, or AXDZ_E_ID if the ID is not "AXDZ". */
 int  axdz_lite_detect(uintptr_t base);
-/* Check ID, VERSION (Lite ABI 0.6 or 0.7), and CAPS0.LITE, then read the build. */
+/* Check ID, VERSION (Lite ABI 0.6, 0.7, or 0.8 with TX_USER), and CAPS0.LITE, then
+ * read the build. */
 int  axdz_lite_probe(axdz_lite_dev_t *dev, uintptr_t base);
 /* Ring bytes the ring tier needs per channel: 2^ring_log2 * 2^stride_log2,
  * also the alignment of the ring's device address. 0 in the direct tier. */

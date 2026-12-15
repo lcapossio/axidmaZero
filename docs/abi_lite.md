@@ -227,7 +227,7 @@ register contracts the lite core does not offer):
 | | `[7:0]` Q_ADDR_BITS | | | | 32 |
 | | `[15:8]` P_ADDR_BITS | | | | 32 |
 | | `[23:16]` MM_BYTES_LOG2 | | | | 2: 32-bit memory-mapped data |
-| | `[31:24]` ST_BYTES_LOG2 | | | | 0: 8-bit streams (ABI 0.6); 2: 32-bit streams (ABI 0.7) |
+| | `[31:24]` ST_BYTES_LOG2 | | | | 0: 8-bit streams (ABI 0.6, or 0.8 with TX_USER); 2: 32-bit streams (ABI 0.7, or 0.8 with TX_USER) |
 | `0x01C` | MAX_LEN | both | RO | param | maximum TX packet bytes (build parameter MAX_LEN) |
 | `0x024` | CLK_HZ | both | RO | param | core clock frequency in Hz (IRQ_COAL.AGE_US is derived from it) |
 | `0x03C` | LITE_INFO | both | RO | param | lite build description |

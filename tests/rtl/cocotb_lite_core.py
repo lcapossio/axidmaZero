@@ -113,6 +113,7 @@ class Sink:
             data = int(d.m_axis_tdata.value)
             keep = int(d.m_axis_tkeep.value)
             last = one(d.m_axis_tlast)
+            assert d.m_axis_tuser.value.is_resolvable, "TX TUSER is X or Z on a valid beat"
             user = one(d.m_axis_tuser)
             beat = (data, keep, last, user)
             assert held is None or beat == held, "TX changed a stalled beat"
