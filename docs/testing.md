@@ -141,8 +141,9 @@ in simulation.
 
 With `TX_USER` in the harness (2026-12-15, ABI 0.8, 100 MHz, seed 1):
 all ten tests, including `tlast_tuser`, pass on the ring tier (routed WNS
-0.663 ns, 1,127 s over JTAG, 0.98 bytes/clock) and the direct tier
-(0.954 ns, 285 s, 1.00 bytes/clock).
+0.663 ns, 1,127 s over JTAG, 0.98 bytes/clock). The direct tier passes
+nine; `latency` reports PASS but is ring-only and skips (0.954 ns,
+285 s, 1.00 bytes/clock).
 
 The 125 and 135 MHz rows and the direct 100 MHz row are single runs
 with the MMCM clocking (2026-11-09); the ring 100 MHz row and the soak

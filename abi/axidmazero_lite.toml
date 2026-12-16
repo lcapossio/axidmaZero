@@ -317,7 +317,7 @@ tier = "direct"
 access = "RW"
 reset = 0
 cmd = true
-desc = "writing it submits a transfer of ADDR (TX length / RX capacity); reads the last accepted value"
+desc = "writing it submits a transfer of ADDR (TX length / RX capacity); reads the implemented fields of the last accepted value (reserved bits, and TLAST_TUSER where it is not built, read 0)"
 fields = [
   { name = "LEN",       lsb = 0,  width = 16, desc = "TX length (1..MAX_LEN) / RX capacity (multiple of 4, 4..RX_CAP_MAX)" },
   { name = "FORCE_IRQ", lsb = 16, width = 1,  desc = "raise COMPLETE on this completion, bypassing moderation (if armed)" },

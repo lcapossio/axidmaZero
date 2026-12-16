@@ -64,7 +64,8 @@ The codec handles some packet ends that Lite cannot see:
   add an EEP, so the partial packet runs into the next one, which then
   completes without `BAD`. Either have the codec end the packet with an
   EEP on reset, or stop Lite's RX channel with the codec: `STOP`, wait
-  for `QUIESCENT`, take the `ABORTED` completion (the fragment), then
+  for `QUIESCENT`, take the completions that are there (an `ABORTED` one
+  holds the fragment; there is none if no buffer was posted), then
   `RESET` and start the channel again ([Lite ABI](abi_lite.md) section
   13; `RESET` is refused while the channel runs). Lite then discards up
   to the next end marker (`RESYNC`), so the next packet is lost too.

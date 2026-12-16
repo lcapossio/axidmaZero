@@ -286,7 +286,7 @@ Channel `c` (`chan`: TX = 0, RX = 1) at `chan_base + c * chan_stride`.
 | `0x008` | ADDR | direct | RW | 0x00000000 | buffer address of the next transfer; 4-byte aligned; snapshotted by an accepted LEN write |
 | `0x00C` | PROD | ring | RW | 0x00000000 | producer: sequence of the next descriptor software will post (doorbell) (command) |
 | | `[15:0]` SEQ | | | | producer sequence; bits 31:16 must be 0 |
-| `0x00C` | LEN | direct | RW | 0x00000000 | writing it submits a transfer of ADDR (TX length / RX capacity); reads the last accepted value (command) |
+| `0x00C` | LEN | direct | RW | 0x00000000 | writing it submits a transfer of ADDR (TX length / RX capacity); reads the implemented fields of the last accepted value (reserved bits, and TLAST_TUSER where it is not built, read 0) (command) |
 | | `[15:0]` LEN | | | | TX length (1..MAX_LEN) / RX capacity (multiple of 4, 4..RX_CAP_MAX) |
 | | `[16]` FORCE_IRQ | | | | raise COMPLETE on this completion, bypassing moderation (if armed) |
 | | `[17]` TLAST_TUSER | | | | TX with LITE_INFO.TX_USER: TUSER[0] high on the packet's TLAST beat, its meaning the stream peer's (e.g. SpaceWire EEP, Ethernet bad frame); must be 0 otherwise (RX, or no TX_USER), else DESC_MALFORMED |
