@@ -8,7 +8,8 @@ import random
 import pytest
 
 from axidmazero_model.lite import (Channel, LiteParams, Moderation, Result, bursts, diff16, last_strobe,
-                                   prod_legal, ring_base_legal, round_up, rx_packet, slot_addr, validate)
+                                   prod_legal, ring_base_legal, round_up, rx_packet, slot_addr, tx_tuser,
+                                   validate)
 from axidmazero_model.lite_abi import load_lite_abi
 
 ABI = load_lite_abi()
@@ -28,7 +29,8 @@ def test_default_builds_are_legal():
                                 dict(rx_cap_max=2046), dict(max_burst=12), dict(rx_fifo_words=24),
                                 dict(clk_hz=125_500_000), dict(rx_drop=2), dict(st_bytes_log2=1),
                                 dict(packet_prefetch=1), dict(packet_prefetch=2, st_bytes_log2=2, outstanding=4),
-                                dict(packet_prefetch=1, st_bytes_log2=2, outstanding=4, tx_slots=1)])
+                                dict(packet_prefetch=1, st_bytes_log2=2, outstanding=4, tx_slots=1),
+                                dict(tx_user=2)])
 def test_illegal_builds(kw):
     assert LiteParams(**kw).problems()
 
@@ -51,6 +53,32 @@ def test_packet_prefetch_build_parameter():
     params = LiteParams(st_bytes_log2=2, outstanding=4, packet_prefetch=1)
     assert params.problems() == [] and params.rtl_parameters()["PACKET_PREFETCH"] == 1
     assert params.lite_info() == LiteParams(st_bytes_log2=2, outstanding=4).lite_info()
+
+
+def test_tx_user_build_parameter():
+    for base in (RING, DIRECT, LiteParams(st_bytes_log2=2)):
+        p = LiteParams(**{**base.__dict__, "tx_user": 1})
+        assert p.problems() == [] and p.rtl_parameters()["TX_USER"] == 1
+        assert p.lite_info() == base.lite_info() | (1 << 25)
+        assert p.version_word() == 0x00080000            # ABI 0.8 for either stream width
+    assert "TX_USER" not in RING.rtl_parameters()       # default builds keep their parameter list
+
+
+def test_tlast_tuser_validation_and_tuser():
+    txu = LiteParams(tx_user=1)
+    bad = 1 << 17
+    assert validate("TX", 0x1000, bad | 60, txu) is None
+    assert validate("TX", 0x1000, bad | (1 << 16) | 60, txu) is None
+    assert validate("TX", 0x1000, bad | 60, RING) == "DESC_MALFORMED"
+    assert validate("RX", 0x1000, bad | 64, txu) == "DESC_MALFORMED"
+    assert validate("TX", 0x1000, bad, txu) == "DESC_MALFORMED"           # length 0 still malformed
+    assert validate("TX", 0x1000, (1 << 18) | 60, txu) == "DESC_MALFORMED"
+    # one bit per stream beat, high only on the TLAST beat of a flagged packet
+    assert tx_tuser(bad | 9, txu) == [False] * 8 + [True]
+    assert tx_tuser(9, txu) == [False] * 9
+    wide = LiteParams(tx_user=1, st_bytes_log2=2)
+    assert tx_tuser(bad | 9, wide) == [False, False, True]
+    assert tx_tuser(bad | 1, wide) == [True]
 
 
 # -- ring ownership ---------------------------------------------------------

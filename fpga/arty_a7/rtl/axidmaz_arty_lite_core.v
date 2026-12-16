@@ -43,7 +43,9 @@
 //                         every clock and the RX stream gets nothing
 //   0x0C INJECT   RW  [31] armed, [15:0] byte: the next loopback packet
 //                     carries TUSER on that byte; [31] clears at that
-//                     packet's TLAST (also when it is shorter)
+//                     packet's TLAST (also when it is shorter). With
+//                     TX_USER, in loopback the core's TX TUSER
+//                     (CONTROL.TLAST_TUSER, on TLAST) is ORed into RX TUSER
 //   0x10 ERR_LO   RW  DMA error window start (byte address)
 //   0x14 ERR_HI   RW  DMA error window end (exclusive)
 //   0x18 ERR_RESP RW  [1:0] response in the window (2 SLVERR, 3 DECERR)
@@ -60,6 +62,9 @@
 //   0x44 INFLIGHT RO  [3:0] most read bursts in flight, [11:8] most write
 //                     bursts in flight (AR or AW to the last R or the B)
 //   0x48 TX_LAST  RO  CYCLES at the latest TX TLAST handshake
+//   0x4C TX_USER  RO  [15:0] TX handshakes with TUSER and TLAST,
+//                     [31:16] TX handshakes with TUSER but not TLAST
+//                     (the core never drives those; both saturate)
 // Host writes to RO registers are ignored (OKAY).
 
 `timescale 1ns/1ps
@@ -70,6 +75,7 @@ module axidmaz_arty_lite_core #(
     parameter integer OUTSTANDING     = 1,          // lite core AXI bursts in flight: 1, 2 or 4
     parameter integer MEM_BYTES       = 131072,     // a power of two
     parameter integer CLK_HZ          = 100_000_000,
+    parameter integer TX_USER         = 1,          // lite core TX TUSER (CONTROL.TLAST_TUSER)
     parameter integer PHY_RST_CYCLES  = CLK_HZ / 5  // DP83848 reset after power-on (200 ms)
 ) (
     input  wire        clk,
@@ -162,6 +168,7 @@ module axidmaz_arty_lite_core #(
     reg [2:0]  depth;
     reg [3:0]  max_rd, max_wr;
     reg [31:0] tx_last;
+    reg [15:0] tx_user_last, tx_user_mid;
     wire [2:0] dep = depth == 3'd0 ? 3'd1 : depth > 3'd4 ? 3'd4 : depth;
     reg        inj_armed;
     reg [15:0] inj_byte;
@@ -181,7 +188,7 @@ module axidmaz_arty_lite_core #(
 
     // ---- the lite core ------------------------------------------------------
     wire [7:0]  tx_tdata, rx_tdata, mac_rx_tdata;
-    wire        tx_tvalid, tx_tready, tx_tlast;
+    wire        tx_tvalid, tx_tready, tx_tlast, tx_tuser;
     wire        rx_tvalid, rx_tready, rx_tlast, rx_tuser;
     wire        mac_tx_tready, mac_rx_tvalid, mac_rx_tlast, mac_rx_terror;
 
@@ -243,7 +250,8 @@ module axidmaz_arty_lite_core #(
         .RX_FIFO_WORDS    (32),
         .RX_DROP          (1),
         .OUTSTANDING      (OUTSTANDING),
-        .CLK_HZ           (CLK_HZ)
+        .CLK_HZ           (CLK_HZ),
+        .TX_USER          (TX_USER)
     ) u_core (
         .clk            (clk),
         .rst_n          (rst_n),
@@ -270,6 +278,7 @@ module axidmaz_arty_lite_core #(
         .m_axis_tdata   (tx_tdata),
         .m_axis_tkeep   (unused_dma_tx_keep),
         .m_axis_tlast   (tx_tlast),
+        .m_axis_tuser   (tx_tuser),
         .s_axis_tvalid  (rx_tvalid),
         .s_axis_tready  (rx_tready),
         .s_axis_tdata   (rx_tdata),
@@ -319,7 +328,7 @@ module axidmaz_arty_lite_core #(
     assign rx_tvalid = mode ? mac_rx_tvalid : !sink && tx_tvalid;
     assign rx_tdata  = mode ? mac_rx_tdata  : tx_tdata;
     assign rx_tlast  = mode ? mac_rx_tlast  : tx_tlast;
-    assign rx_tuser  = mode ? mac_rx_terror : lb_tuser;
+    assign rx_tuser  = mode ? mac_rx_terror : lb_tuser || tx_tuser;
     assign mode_mac  = mode;
 
     wire tx_hs = tx_tvalid && tx_tready;
@@ -594,6 +603,7 @@ module axidmaz_arty_lite_core #(
             5'h10: har_rdata = {21'd0, depth, lat};
             5'h11: har_rdata = {20'd0, max_wr, 4'd0, max_rd};
             5'h12: har_rdata = tx_last;
+            5'h13: har_rdata = {tx_user_mid, tx_user_last};
             default: har_rdata = 32'd0;
         endcase
     end
@@ -749,6 +759,7 @@ module axidmaz_arty_lite_core #(
             cycles <= 32'd0; tx_pkts <= 32'd0; rx_pkts <= 32'd0; irq_edges <= 32'd0;
             tx_first <= 32'd0; rx_last <= 32'd0; tx_bytes <= 32'd0; tx_seen <= 1'b0; irq_q <= 1'b0;
             tx_last <= 32'd0; max_rd <= 4'd0; max_wr <= 4'd0;
+            tx_user_last <= 16'd0; tx_user_mid <= 16'd0;
             phy_cnt <= 25'd0; phy_rst_n <= 1'b0;
         end else begin
             if (rx_hs)
@@ -759,6 +770,7 @@ module axidmaz_arty_lite_core #(
                 tx_pkts <= 32'd0; rx_pkts <= 32'd0; irq_edges <= 32'd0;
                 tx_first <= 32'd0; rx_last <= 32'd0; tx_bytes <= 32'd0; tx_seen <= 1'b0;
                 tx_last <= 32'd0; max_rd <= 4'd0; max_wr <= 4'd0;
+                tx_user_last <= 16'd0; tx_user_mid <= 16'd0;
             end else begin
                 if (ar_hs && rd_fl + 4'd1 > max_rd)
                     max_rd <= rd_fl + 4'd1;
@@ -768,6 +780,10 @@ module axidmaz_arty_lite_core #(
                     tx_bytes <= tx_bytes + 32'd1;
                     if (tx_tlast) begin tx_pkts <= tx_pkts + 32'd1; tx_last <= cycles; end
                     if (!tx_seen) begin tx_first <= cycles; tx_seen <= 1'b1; end
+                    if (tx_tuser && tx_tlast && tx_user_last != 16'hFFFF)
+                        tx_user_last <= tx_user_last + 16'd1;
+                    if (tx_tuser && !tx_tlast && tx_user_mid != 16'hFFFF)
+                        tx_user_mid <= tx_user_mid + 16'd1;
                 end
                 if (rx_hs && rx_tlast) begin
                     rx_pkts <= rx_pkts + 32'd1;

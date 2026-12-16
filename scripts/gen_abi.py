@@ -472,7 +472,7 @@ def render_doc(text: str, sections: dict[str, str], doc: str = "docs/abi.md") ->
 # personality's outputs are not touched
 # ---------------------------------------------------------------------------
 
-LITE_META_INT = ("id", "abi_major", "abi_minor", "abi_minor_stream32", "impl_rev",
+LITE_META_INT = ("id", "abi_major", "abi_minor", "abi_minor_stream32", "abi_minor_tx_user", "impl_rev",
                  "csr_window_bytes", "mgmt_base", "chan_base",
                  "chan_stride", "num_chans", "seq_bits", "ring_log2_min", "ring_log2_max", "desc_rev",
                  "moderation_unit_ns", "addr_bits", "mm_bytes_log2", "st_bytes_log2")

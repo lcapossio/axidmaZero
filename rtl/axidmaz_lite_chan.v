@@ -19,6 +19,8 @@
 //     an illegal advance faults with SEQ_ILLEGAL and no sequence.
 //   - Direct tier: an accepted LEN snapshots ADDR and LEN into d_addr /
 //     d_len and pulses d_sub; the engine owns the transfer from there.
+//     LEN.TLAST_TUSER (bit 17) is a flag only on a TX channel with TX_USER;
+//     elsewhere it is a reserved bit (d_len_rsv) and reads 0.
 //   - Engine faults take priority over a SEQ_ILLEGAL on the same clock
 //     (the illegal PROD is acted on one clock later, with the engine's
 //     registered fault); the engine has already ordered its own sources.
@@ -32,7 +34,8 @@ module axidmaz_lite_chan #(
     parameter integer RING      = 1,       // DESCRIPTOR_RING
     parameter integer RING_LOG2 = 8,
     parameter integer DESC_STRIDE_LOG2 = 6,
-    parameter integer RX_DROP   = 0
+    parameter integer RX_DROP   = 0,
+    parameter integer TX_USER   = 0        // TX: LEN.TLAST_TUSER is built
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -61,6 +64,7 @@ module axidmaz_lite_chan #(
     output reg  [31:0] d_addr,
     output reg  [16:0] d_len,              // {FORCE_IRQ, LEN}
     output reg         d_len_rsv,          // reserved LEN bits were set
+    output wire        d_tlast_tuser,      // TX with TX_USER: LEN.TLAST_TUSER
 
     // from the engine
     input  wire        cpl,                // an entry completed
@@ -103,6 +107,7 @@ module axidmaz_lite_chan #(
 
     localparam [16:0] ENTRIES = 17'd1 << (RING != 0 ? RING_LOG2 : 4);
     localparam        HAS_DROP = (IS_RX != 0) && (RX_DROP != 0);
+    localparam        HAS_TXU  = (IS_RX == 0) && (TX_USER != 0);
 
     // the PROD legality check below relies on 2 * ENTRIES < 2^16 (the
     // 16-bit PROD and DONE): a full ring plus an advance of ENTRIES must
@@ -329,7 +334,7 @@ module axidmaz_lite_chan #(
                 d_sub     <= 1'b1;
                 d_addr    <= addr_r;
                 d_len     <= wr_data[16:0];
-                d_len_rsv <= wr_data[31:17] != 15'd0;
+                d_len_rsv <= HAS_TXU ? wr_data[31:18] != 14'd0 : wr_data[31:17] != 15'd0;
                 busy      <= 1'b1;
                 d_valid   <= 1'b0;
                 r_bytes   <= 16'd0;
@@ -387,7 +392,8 @@ module axidmaz_lite_chan #(
         case (rd_addr)
             AXDZ_LITE_CREG_STATUS[5:0]:     rd_data = status_w;
             AXDZ_LITE_CREG_RING_BASE[5:0]:  rd_data = (RING != 0) ? ring_base : addr_r;
-            AXDZ_LITE_CREG_PROD[5:0]:       rd_data = (RING != 0) ? {16'd0, prod} : {15'd0, d_len};
+            AXDZ_LITE_CREG_PROD[5:0]:       rd_data = (RING != 0) ? {16'd0, prod} : (HAS_TXU ? {14'd0, d_tlast_tuser, d_len}
+                                                                                         : {15'd0, d_len});
             AXDZ_LITE_CREG_DONE[5:0]:       rd_data = {16'd0, done};
             AXDZ_LITE_CREG_IRQ_STATUS[5:0]: rd_data = {27'd0, irq_st};
             AXDZ_LITE_CREG_IRQ_MASK[5:0]:   rd_data = {27'd0, irq_mask};
@@ -423,5 +429,20 @@ module axidmaz_lite_chan #(
         end
     end
 `endif
+
+    // LEN.TLAST_TUSER: a register only on a TX channel with TX_USER
+    generate
+        if (HAS_TXU) begin : g_tlast_tuser
+            reg tlast_tuser_r;
+            always @(posedge clk)
+                if (!rst_n || ch_rst)
+                    tlast_tuser_r <= 1'b0;
+                else if (len_ok)
+                    tlast_tuser_r <= wr_data[17];
+            assign d_tlast_tuser = tlast_tuser_r;
+        end else begin : g_no_tlast_tuser
+            assign d_tlast_tuser = 1'b0;
+        end
+    endgenerate
 
 endmodule

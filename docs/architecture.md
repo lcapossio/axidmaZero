@@ -11,7 +11,8 @@ The full core's stage 1 packet core is complete. Stage 2 adds a 512-bit
 memory bus, optional data realignment, `NONHALT`, address windows, split
 masters, and a jumbo frame profile with four AXI bursts in flight per
 direction. Lite uses ABI 0.6 for 8-bit streams and ABI 0.7 for 32-bit
-streams. The bare-metal, Zephyr and Linux drivers share the Lite probe.
+streams; a build with the optional TX TUSER output (`TX_USER`) reports
+ABI 0.8 at either width. The bare-metal, Zephyr and Linux drivers share the Lite probe.
 Sections 15 and 16 track implementation status. The
 [performance guide](performance.md) dates and labels the measured results.
 
@@ -1881,8 +1882,8 @@ equivalent of the AMD AXI DMA:
 - No status/control stream and no APP words in descriptors. emacZero
   does not use them.
 - No data realignment (DRE): buffers must be 4-byte aligned.
-- 32-bit addresses and memory data. Both stream widths omit TID, TDEST
-  and TX TUSER.
+- 32-bit addresses and memory data. Both stream widths omit TID and
+  TDEST. TX TUSER is optional (`TX_USER`, one bit on the TLAST beat).
 - Lengths up to 65,535 bytes (AMD supports up to 26 bits; emacZero's
   instance uses 16).
 - No multichannel mode, cyclic descriptor mode or keyhole bursts, and

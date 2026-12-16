@@ -38,6 +38,7 @@ class LiteParams:
     impl_rev: int = 0
     st_bytes_log2: int = 0
     packet_prefetch: int = 0
+    tx_user: int = 0                   # CONTROL.TLAST_TUSER drives TX TUSER[0] on TLAST
 
     @property
     def slots(self) -> int:
@@ -89,11 +90,18 @@ class LiteParams:
                                       or self.st_bytes_log2 != 2 or self.outstanding == 1)
         ):
             out.append("PACKET_PREFETCH needs a 32-bit ring build with two TX slots and multiple outstanding bursts")
+        if self.tx_user not in (0, 1):
+            out.append("TX_USER must be 0 or 1")
         return out
 
     def version_word(self, abi: LiteABI | None = None) -> int:
         abi = abi or load_lite_abi()
-        minor = abi.meta["abi_minor_stream32"] if self.st_bytes_log2 == 2 else abi.meta["abi_minor"]
+        if self.tx_user:
+            minor = abi.meta["abi_minor_tx_user"]
+        elif self.st_bytes_log2 == 2:
+            minor = abi.meta["abi_minor_stream32"]
+        else:
+            minor = abi.meta["abi_minor"]
         reg = abi.mreg("VERSION")
         return (reg.field("ABI_MAJOR").put(abi.meta["abi_major"]) |
                 reg.field("ABI_MINOR").put(minor) | reg.field("IMPL_REV").put(self.impl_rev))
@@ -110,7 +118,7 @@ class LiteParams:
         vals = {"DESCRIPTOR_RING": ring, "RX_CUT_THROUGH": 1, "COUNT_AGE_IRQ": 1, "RX_DROP": self.rx_drop,
                 "DESC_REV": abi.meta["desc_rev"] if ring else 0, "RING_LOG2": self.ring_log2 if ring else 0,
                 "STRIDE_LOG2": self.stride_log2 if ring else 0, "SEQ_BITS": abi.meta["seq_bits"],
-                "TX_SLOTS": self.slots, "DIRECT_DEPTH": 0 if ring else 1}
+                "TX_SLOTS": self.slots, "DIRECT_DEPTH": 0 if ring else 1, "TX_USER": self.tx_user}
         return sum(r.field(k).put(v) for k, v in vals.items())
 
     def lite_limits(self, abi: LiteABI | None = None) -> int:
@@ -128,7 +136,8 @@ class LiteParams:
         # left out at its default, so wrappers without the parameter still take the dict
                 | ({"OUTSTANDING": self.outstanding} if self.outstanding != 1 else {})
                 | ({"ST_BYTES_LOG2": self.st_bytes_log2} if self.st_bytes_log2 else {})
-                | ({"PACKET_PREFETCH": self.packet_prefetch} if self.packet_prefetch else {}))
+                | ({"PACKET_PREFETCH": self.packet_prefetch} if self.packet_prefetch else {})
+                | ({"TX_USER": self.tx_user} if self.tx_user else {}))
 
     def ring_span(self) -> int:
         return self.entries << self.stride_log2
@@ -169,10 +178,12 @@ def ring_base_legal(base: int, p: LiteParams) -> bool:
 def validate(kind: str, addr: int, control: int, p: LiteParams, abi: LiteABI | None = None) -> str | None:
     """Class of the fatal error of a ring descriptor or direct submission
     (CONTROL / LEN word), or None when it is valid. Order of the checks:
-    malformed, unsupported, bounds."""
+    malformed, unsupported, bounds. TLAST_TUSER is legal only on TX in a
+    TX_USER build."""
     abi = abi or load_lite_abi()
     length = abi.field_of(abi.control, "LEN").get(control)
-    if control & abi.control_reserved or length == 0:
+    tlast_tuser = abi.field_of(abi.control, "TLAST_TUSER").get(control)
+    if control & abi.control_reserved or length == 0 or (tlast_tuser and not (kind == "TX" and p.tx_user)):
         return "DESC_MALFORMED"
     if addr % WORD:
         return "DESC_UNSUPPORTED"
@@ -267,6 +278,17 @@ def rx_packet(capacity: int, data: bytes, errs: list[bool] | None = None,
 
 def tx_result(length: int) -> Result:
     return Result(nbytes=length)
+
+
+def tx_tuser(control: int, p: LiteParams, abi: LiteABI | None = None) -> list[bool]:
+    """TUSER[0] per stream beat of a valid TX entry (section 11): low on
+    every beat but the TLAST one, which carries CONTROL.TLAST_TUSER in a
+    TX_USER build (always low without TX_USER)."""
+    abi = abi or load_lite_abi()
+    length = abi.field_of(abi.control, "LEN").get(control)
+    beats = -(-length // (1 << p.st_bytes_log2))
+    flag = bool(p.tx_user and abi.field_of(abi.control, "TLAST_TUSER").get(control))
+    return [False] * (beats - 1) + [flag]
 
 
 # ---------------------------------------------------------------------------

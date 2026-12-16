@@ -843,7 +843,9 @@ void test_probe()
     CHECK(axdz_lite_detect(CSR_BASE) == AXDZ_PERSONALITY_LITE, "detect");
     axdz_dev_t full;
     CHECK(axdz_probe(&full, CSR_BASE) == AXDZ_E_ABI, "the full driver must refuse a lite core");
-    CHECK(dev.version >> 16 == ((AXDZ_LITE_ABI_MAJOR << 8) | AXDZ_LITE_ABI_MINOR), "VERSION %#x", dev.version);
+    CHECK(dev.version >> 16
+              == ((AXDZ_LITE_ABI_MAJOR << 8) | (dev.tx_user ? AXDZ_LITE_ABI_MINOR_TX_USER : AXDZ_LITE_ABI_MINOR)),
+          "VERSION %#x", dev.version);
     CHECK(dev.caps0 == AXDZ_LITE_CAPS0, "CAPS0 %#x", dev.caps0);
     CHECK(dev.clk_hz == COSIM_CLK_HZ, "CLK_HZ %u", dev.clk_hz);
     std::printf("  %s tier, ring 2^%u x %u B, TX slots %u, MAX_LEN %u, RX cap %u, burst %u, FIFO %u, drop %u\n",

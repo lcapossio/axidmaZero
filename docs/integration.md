@@ -24,6 +24,56 @@ See the [packed-beat rules](abi_lite.md#12-rx).
 Use a bare-metal library, Linux module, or Zephyr firmware built with
 the updated Lite driver to probe an ABI 0.7 image.
 
+### Stream TUSER
+
+Lite's RX `s_axis_tuser[0]` marks a bad packet: high on any beat, it sets
+`BAD` in that packet's result. With `TX_USER=1`, Lite also drives
+`m_axis_tuser`. It goes high only on the TLAST beat of a packet that
+software submitted with `TLAST_TUSER` (`AXDZ_LITE_SUBMIT_TLAST_TUSER` in
+the C driver). The build reports ABI 0.8, and `LITE_INFO.TX_USER` is
+set. What the bit means is up to the peer: packet peers usually take it
+as an error end (a SpaceWire EEP, an Ethernet frame sent with a bad
+FCS). Leave `TX_USER=0` and `m_axis_tuser` unconnected when the peer
+has no use for it. The default build is unchanged and costs nothing.
+
+For a SpaceWire codec such as an `spw_axi_top` that ends a packet with
+EOP or EEP from TLAST and `TUSER` (0 EOP, 1 EEP), use a byte-wide Lite
+build, connect `m_axis_tuser` to its TX `tuser` and its RX `tuser` to
+`s_axis_tuser`. `TLAST_TUSER` then sends an EEP, and an incoming EEP
+completes as `BAD`. Check how the codec maps the end marker to stream
+beats. spw_reloaded's adapters, for example, put the marker in a byte of
+its own in both directions:
+
+- TX (`txdata = tlast ? {7'd0, tuser} : tdata`): the TLAST beat becomes
+  the EOP or EEP and its data byte is dropped. Append one byte to every
+  TX buffer (`LEN` is the payload plus one; `LEN = 1` sends an empty
+  packet). Lite sends exactly `LEN` bytes and does not add that byte.
+- RX: the EOP or EEP arrives as a final byte of its own (0x00 or 0x01,
+  with TUSER for an EEP). A complete packet's length is the payload plus
+  one: leave room for that byte (RX capacity is a multiple of 4) and
+  drop it only from a packet that is neither `TRUNCATED` nor `ABORTED`.
+  A truncated packet holds payload only.
+
+The codec handles some packet ends that Lite cannot see:
+
+- Link loss in an RX packet: the codec ends it with an EEP, so it
+  completes as `BAD`.
+- Link loss in a TX packet: the codec drops the rest of that packet.
+  Lite reports the packet sent; read the codec's link and error status.
+- A codec reset in an RX packet: spw_reloaded's `spwstream` does not
+  add an EEP, so the partial packet runs into the next one, which then
+  completes without `BAD`. Either have the codec end the packet with an
+  EEP on reset, or stop Lite's RX channel with the codec: `STOP`, wait
+  for `QUIESCENT`, take the completions that are there (an `ABORTED` one
+  holds the fragment; there is none if no buffer was posted), then
+  `RESET` and start the channel again ([Lite ABI](abi_lite.md) section
+  13; `RESET` is refused while the channel runs). Lite then discards up
+  to the next end marker (`RESYNC`), so the next packet is lost too.
+- SpaceWire packets have no length limit. Lite truncates an RX packet
+  longer than its buffer (`TRUNCATED`, and `BAD` if the EEP fell in the
+  discarded tail), and a TX `LEN` above `MAX_LEN` is
+  `DESC_UNSUPPORTED`.
+
 For mixed frame lengths, the Lite ring tier can use `PACKET_PREFETCH=1`
 with 32-bit streams, two TX slots, and multiple outstanding bursts.
 TX shares the packet RAM across short frames. RX prefetches descriptors

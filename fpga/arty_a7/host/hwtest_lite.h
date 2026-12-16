@@ -37,7 +37,8 @@ extern "C" {
 #define HW_T_THROUGHPUT (1u << 6)   /* back-to-back packets timed by the harness */
 #define HW_T_MAC        (1u << 7)   /* through emacZero and the PHY in loopback */
 #define HW_T_LATENCY    (1u << 8)   /* 60-byte packets with a memory round trip, 1 and 4 bursts taken */
-#define HW_T_ALL        0x1FFu
+#define HW_T_TLAST_TUSER (1u << 9)   /* TLAST_TUSER -> TX TUSER on TLAST -> loopback -> RX BAD (TX_USER builds) */
+#define HW_T_ALL        0x3FFu
 
 typedef struct axdz_hw_ops {
     uint32_t (*rd32)(uint32_t addr);

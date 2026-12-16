@@ -64,7 +64,7 @@ OOC_BLOCKS = {"axidmaz_mgmt_csr": ("csr_parameters", 2.0), "axidmaz_rd_mover": (
 # "minimal_all": minimal with the facilities ABI 0.5 made optional (the
 # ABI 0.4 minimal core); the lite core: its default ring and direct builds,
 # the ring tier with the one-burst RX FIFO, and with 2 and 4 AXI bursts in
-# flight
+# flight; both tiers with the TX TUSER output (TX_USER)
 OOC_PROFILES = {"axidmaz_core": {"stage1": STAGE1, "minimal": PROFILES["minimal"],
                                  "stage2_nonhalt": STAGE2_NONHALT, "stage2_jumbo": STAGE2_JUMBO,
                                  "stage2_windows": STAGE2_WINDOWS, "stage2_split": STAGE2_SPLIT,
@@ -80,7 +80,9 @@ OOC_PROFILES = {"axidmaz_core": {"stage1": STAGE1, "minimal": PROFILES["minimal"
                                       "lite_ring_fifo16": LiteParams(rx_fifo_words=16),
                                       "lite_ring_o2": LiteParams(outstanding=2),
                                       "lite_ring_o4": LiteParams(outstanding=4),
-                                      "lite_ring32_o4": LiteParams(ring_log2=5, outstanding=4)}}
+                                      "lite_ring32_o4": LiteParams(ring_log2=5, outstanding=4),
+                                      "lite_ring_txu": LiteParams(tx_user=1),
+                                      "lite_direct_txu": LiteParams(descriptor_ring=0, tx_user=1)}}
 GEN = ROOT / "build" / "gen"
 SCRIPTS = Path(__file__).resolve().parent / "scripts"
 

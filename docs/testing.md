@@ -97,7 +97,7 @@ board's 100 MHz oscillator.
 ```
 python fpga/arty_a7/build.py --only bit-lite --tier ring     # or --tier direct; --clk-mhz 125|135
 python fpga/arty_a7/hw_test_lite.py --tier ring              # program and run every test; --clk-mhz 125|135, --outstanding 2|4
-python fpga/arty_a7/hw_test_lite.py --no-program --tests 0x17f --loops 20  # soak, without the MAC test
+python fpga/arty_a7/hw_test_lite.py --no-program --tests 0x37f --loops 20  # soak, without the MAC test
 ```
 
 The tests:
@@ -115,6 +115,13 @@ The tests:
   MAC counters checked.
 - **Latency:** 60-byte packets against a 64-clock memory round trip, the
   harness memory taking one burst at a time or four (below).
+- **TX TUSER on TLAST (`tlast_tuser`):** the harness core is built with `TX_USER`.
+  Packets submitted with `TLAST_TUSER` drive TX TUSER on their TLAST beat. The
+  loopback carries it into RX TUSER, so those packets, and only those,
+  complete `BAD`. This covers single packets at every length class,
+  truncated ones, and back-to-back packets with random flags (200 on the
+  ring tier, 40 on the direct tier). The harness counts TUSER on TLAST
+  and off TLAST (`0x4C`); the off-TLAST count must stay 0.
 
 The same test runs against the Verilated harness: `python
 scripts/run_cosim.py --variant lite_arty` (or `lite_arty_direct`).
@@ -131,6 +138,12 @@ in simulation.
 | Direct | 100 MHz | 0.859 ns | 8/8 pass, 187 s over JTAG | 0.94 bytes/clock, 754 Mb/s (one 1,514-byte packet) |
 | Direct | 125 MHz | 0.182 ns | 8/8 pass, 183 s over JTAG | 0.94 bytes/clock, 943 Mb/s (one 1,514-byte packet) |
 | Direct | 135 MHz | 0.009 ns | 8/8 pass, 194 s over JTAG | 0.94 bytes/clock, 1,018 Mb/s (one 1,514-byte packet) |
+
+With `TX_USER` in the harness (2026-12-15, ABI 0.8, 100 MHz, seed 1):
+all ten tests, including `tlast_tuser`, pass on the ring tier (routed WNS
+0.663 ns, 1,127 s over JTAG, 0.98 bytes/clock). The direct tier passes
+nine; `latency` reports PASS but is ring-only and skips (0.954 ns,
+285 s, 1.00 bytes/clock).
 
 The 125 and 135 MHz rows and the direct 100 MHz row are single runs
 with the MMCM clocking (2026-11-09); the ring 100 MHz row and the soak

@@ -47,6 +47,9 @@ extern "C" {
 
 /* axdz_lite_submit() flags */
 #define AXDZ_LITE_SUBMIT_FORCE_IRQ AXDZ_LITE_DESC_CONTROL_FORCE_IRQ_MASK
+/* TX only, needs dev->tx_user: TUSER[0] high on the packet's TLAST beat
+ * (its meaning is the peer's, such as a SpaceWire EEP) */
+#define AXDZ_LITE_SUBMIT_TLAST_TUSER AXDZ_LITE_DESC_CONTROL_TLAST_TUSER_MASK
 
 typedef struct axdz_lite_dev {
     uintptr_t base;          /* CSR window */
@@ -60,6 +63,7 @@ typedef struct axdz_lite_dev {
     uint32_t  stride_log2;   /* ring tier: descriptor slot bytes, log2 */
     uint32_t  tx_slots;
     uint32_t  rx_drop;       /* CFG.DROP_NORES is built */
+    uint32_t  tx_user;       /* TX TUSER is built: AXDZ_LITE_SUBMIT_TLAST_TUSER (ABI 0.8) */
     uint32_t  max_burst;     /* beats */
     uint32_t  rx_fifo_words;
     uint32_t  rx_cap_max;    /* RX capacity limit, bytes */
@@ -101,7 +105,8 @@ typedef struct axdz_lite_error {
 /* --- device ------------------------------------------------------------- */
 /* AXDZ_PERSONALITY_FULL or _LITE, or AXDZ_E_ID if the ID is not "AXDZ". */
 int  axdz_lite_detect(uintptr_t base);
-/* Check ID, VERSION (Lite ABI 0.6 or 0.7), and CAPS0.LITE, then read the build. */
+/* Check ID, VERSION (Lite ABI 0.6, 0.7, or 0.8 with TX_USER), and CAPS0.LITE, then
+ * read the build. */
 int  axdz_lite_probe(axdz_lite_dev_t *dev, uintptr_t base);
 /* Ring bytes the ring tier needs per channel: 2^ring_log2 * 2^stride_log2,
  * also the alignment of the ring's device address. 0 in the direct tier. */
@@ -157,7 +162,8 @@ uint32_t axdz_lite_space(const axdz_lite_chan_t *ch);
 /* Queue one buffer: TX, len bytes (1..max_len) from buf; RX, a buffer of
  * len bytes capacity (a multiple of 4, 4..rx_cap_max). buf's device address
  * is 4-byte aligned and the buffer, rounded up to whole words, stays inside
- * 32 bits. flags: AXDZ_LITE_SUBMIT_FORCE_IRQ. Accepted in CONFIGURED,
+ * 32 bits. flags: AXDZ_LITE_SUBMIT_FORCE_IRQ, and on TX with dev->tx_user
+ * AXDZ_LITE_SUBMIT_TLAST_TUSER. Accepted in CONFIGURED,
  * RUNNING and QUIESCENT. An entry the core would fault on is refused with
  * AXDZ_E_INVAL instead. Ring tier: written to the ring, posted by
  * axdz_lite_doorbell(). Direct tier: submitted at once (the LEN write). */

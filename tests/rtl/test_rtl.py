@@ -525,7 +525,16 @@ LITE_PARAMS = {name: p.rtl_parameters() for name, p in (
                                      outstanding=4, st_bytes_log2=2, packet_prefetch=1, clk_hz=10_000_000)),
     ("direct_st32", LiteParams(descriptor_ring=0, rx_drop=1, st_bytes_log2=2, clk_hz=10_000_000)),
     ("direct_o4", LiteParams(descriptor_ring=0, rx_drop=1, max_burst=4, rx_fifo_words=4, outstanding=4,
-                             clk_hz=10_000_000)))}
+                             clk_hz=10_000_000)),
+    # TX_USER: CONTROL.TLAST_TUSER drives TX TUSER on TLAST (ABI 0.8)
+    ("ring_small_txu", LiteParams(ring_log2=4, stride_log2=4, tx_slots=1, max_len=600, rx_cap_max=1024, max_burst=4,
+                                  rx_fifo_words=4, rx_drop=1, tx_user=1, clk_hz=10_000_000)),
+    ("ring_o4_txu", LiteParams(outstanding=4, max_burst=8, tx_user=1, clk_hz=10_000_000)),
+    ("ring_st32_prefetch_txu", LiteParams(ring_log2=6, stride_log2=4, max_burst=32, rx_fifo_words=64,
+                                         outstanding=4, st_bytes_log2=2, packet_prefetch=1, tx_user=1,
+                                         clk_hz=10_000_000)),
+    ("direct_txu", LiteParams(descriptor_ring=0, tx_user=1, clk_hz=10_000_000)),
+    ("direct_st32_txu", LiteParams(descriptor_ring=0, rx_drop=1, st_bytes_log2=2, tx_user=1, clk_hz=10_000_000)))}
 
 
 @pytest.mark.parametrize("variant", sorted(LITE_PARAMS))
