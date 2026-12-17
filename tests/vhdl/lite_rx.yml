@@ -1,0 +1,98 @@
+# axidmaZero - parity manifest: rtl/axidmaz_lite_rx.v vs rtl/vhdl/axidmaz_lite_rx.vhd
+# Author: Leonardo Capossio - bard0 design - hello@bard0.com
+# Copyright (c) 2026 Leonardo Capossio
+# SPDX-License-Identifier: Apache-2.0
+#
+# Needs the generated ABI files: python scripts/gen_abi.py --headers-only
+# Run with the translate-hdl parity ladder (Yosys + GHDL, OSS CAD Suite):
+#   python <translate-hdl>/scripts/parity.py tests/vhdl/lite_rx.yml --strict
+
+version: 1
+name: axidmaz_lite_rx_parity
+description: Verilog reference axidmaz_lite_rx vs its VHDL-2008 translation
+
+golden:
+  language: verilog
+  top: axidmaz_lite_rx
+  sources: [../../build/gen/axidmazero_lite.vh, ../../rtl/axidmaz_lite_rx.v]
+
+candidate:
+  language: vhdl
+  std: "08"
+  top: axidmaz_lite_rx
+  sources: [../../rtl/vhdl/axidmaz_pkg.vhd, ../../build/gen/axidmazero_lite_pkg.vhd,
+            ../../rtl/vhdl/axidmaz_lite_rx.vhd]
+
+interface:
+  top: axidmaz_lite_rx
+
+# The RX engine of every Lite variant in tests/rtl/test_rtl.py (lite_core
+# passes RX_FIFO_WORDS = 2 * MAX_BURST when it is 0), then the corners:
+# RX_CAP_MAX = 65532 (g_nobig, 16-bit counts) on both stream widths and
+# tiers, RX_CAP_MAX = 4 (3-bit counts) on both, RING_LOG2 = 14, and
+# PACKET_PREFETCH with OUTSTANDING = 4 at the smallest sizes.
+formal:
+  enabled: true
+  engine: yosys
+  clock_model: clk2fflogic
+  induct_depth: 20
+  bounded_depth: 0
+  modules:
+    - name: axidmaz_lite_rx
+      param_sets:
+        # ring
+        - {RING: 1, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_CAP_MAX: 2048, MAX_BURST: 16, RX_FIFO_WORDS: 32,
+           RX_DROP: 0, OUTSTANDING: 1, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0}
+        # ring_small, ring_small_txu
+        - {RING: 1, RING_LOG2: 4, DESC_STRIDE_LOG2: 4, RX_CAP_MAX: 1024, MAX_BURST: 4, RX_FIFO_WORDS: 4,
+           RX_DROP: 1, OUTSTANDING: 1, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0}
+        # direct, direct_txu
+        - {RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_CAP_MAX: 2048, MAX_BURST: 16, RX_FIFO_WORDS: 32,
+           RX_DROP: 0, OUTSTANDING: 1, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0}
+        # direct_drop
+        - {RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_CAP_MAX: 2048, MAX_BURST: 32, RX_FIFO_WORDS: 32,
+           RX_DROP: 1, OUTSTANDING: 1, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0}
+        # ring_o2
+        - {RING: 1, RING_LOG2: 4, DESC_STRIDE_LOG2: 6, RX_CAP_MAX: 2048, MAX_BURST: 4, RX_FIFO_WORDS: 8,
+           RX_DROP: 1, OUTSTANDING: 2, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0}
+        # ring_o4, ring_o4_txu
+        - {RING: 1, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_CAP_MAX: 2048, MAX_BURST: 8, RX_FIFO_WORDS: 16,
+           RX_DROP: 0, OUTSTANDING: 4, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0}
+        # ring_st32
+        - {RING: 1, RING_LOG2: 6, DESC_STRIDE_LOG2: 4, RX_CAP_MAX: 2048, MAX_BURST: 16, RX_FIFO_WORDS: 32,
+           RX_DROP: 1, OUTSTANDING: 4, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 0}
+        # ring_st32_b32
+        - {RING: 1, RING_LOG2: 6, DESC_STRIDE_LOG2: 4, RX_CAP_MAX: 2048, MAX_BURST: 32, RX_FIFO_WORDS: 64,
+           RX_DROP: 0, OUTSTANDING: 4, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 0}
+        # ring_st32_prefetch, ring_st32_prefetch_txu
+        - {RING: 1, RING_LOG2: 6, DESC_STRIDE_LOG2: 4, RX_CAP_MAX: 2048, MAX_BURST: 32, RX_FIFO_WORDS: 64,
+           RX_DROP: 0, OUTSTANDING: 4, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 1}
+        # direct_st32, direct_st32_txu
+        - {RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_CAP_MAX: 2048, MAX_BURST: 16, RX_FIFO_WORDS: 32,
+           RX_DROP: 1, OUTSTANDING: 1, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 0}
+        # direct_o4
+        - {RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_CAP_MAX: 2048, MAX_BURST: 4, RX_FIFO_WORDS: 4,
+           RX_DROP: 1, OUTSTANDING: 4, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0}
+        # corners: largest ring, 16-bit counts, byte stream, OUTSTANDING = 2
+        - {RING: 1, RING_LOG2: 14, DESC_STRIDE_LOG2: 6, RX_CAP_MAX: 65532, MAX_BURST: 16, RX_FIFO_WORDS: 16,
+           RX_DROP: 1, OUTSTANDING: 2, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0}
+        # direct, 16-bit counts, word stream, OUTSTANDING = 2
+        - {RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_CAP_MAX: 65532, MAX_BURST: 8, RX_FIFO_WORDS: 8,
+           RX_DROP: 0, OUTSTANDING: 2, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 0}
+        # prefetch, 3-bit counts
+        - {RING: 1, RING_LOG2: 4, DESC_STRIDE_LOG2: 4, RX_CAP_MAX: 4, MAX_BURST: 4, RX_FIFO_WORDS: 4,
+           RX_DROP: 0, OUTSTANDING: 4, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 1}
+        # direct, 3-bit counts, byte stream
+        - {RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_CAP_MAX: 4, MAX_BURST: 4, RX_FIFO_WORDS: 8,
+           RX_DROP: 1, OUTSTANDING: 1, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0}
+
+synth:
+  enabled: true
+  tolerance_pct: 25.0
+  param_sets:
+    - {RING: 1, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_CAP_MAX: 2048, MAX_BURST: 16, RX_FIFO_WORDS: 32,
+       RX_DROP: 0, OUTSTANDING: 1, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0}
+    - {RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_CAP_MAX: 2048, MAX_BURST: 32, RX_FIFO_WORDS: 32,
+       RX_DROP: 1, OUTSTANDING: 1, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0}
+    - {RING: 1, RING_LOG2: 6, DESC_STRIDE_LOG2: 4, RX_CAP_MAX: 2048, MAX_BURST: 32, RX_FIFO_WORDS: 64,
+       RX_DROP: 0, OUTSTANDING: 4, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 1}
