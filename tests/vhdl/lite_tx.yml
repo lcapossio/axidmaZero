@@ -1,0 +1,86 @@
+# axidmaZero - parity manifest: rtl/axidmaz_lite_tx.v vs rtl/vhdl/axidmaz_lite_tx.vhd
+# Author: Leonardo Capossio - bard0 design - hello@bard0.com
+# Copyright (c) 2026 Leonardo Capossio
+# SPDX-License-Identifier: Apache-2.0
+#
+# Needs the generated ABI files: python scripts/gen_abi.py --headers-only
+# Run with the translate-hdl parity ladder (Yosys + GHDL, OSS CAD Suite):
+#   python <translate-hdl>/scripts/parity.py tests/vhdl/lite_tx.yml --strict
+#
+# L1 needs Icarus 12 (stable). Icarus 14 devel, as shipped in recent OSS CAD
+# Suite builds, rejects axidmaz_lite_tx.v for using halt_new, rs and prime
+# before their declarations, and the whole lint layer then fails.
+
+version: 1
+name: axidmaz_lite_tx_parity
+description: Verilog reference axidmaz_lite_tx vs its VHDL-2008 translation
+
+golden:
+  language: verilog
+  top: axidmaz_lite_tx
+  sources: [../../build/gen/axidmazero_lite.vh, ../../rtl/axidmaz_lite_tx.v]
+
+candidate:
+  language: vhdl
+  std: "08"
+  top: axidmaz_lite_tx
+  sources: [../../rtl/vhdl/axidmaz_pkg.vhd, ../../build/gen/axidmazero_lite_pkg.vhd,
+            ../../rtl/vhdl/axidmaz_lite_tx.vhd]
+
+interface:
+  top: axidmaz_lite_tx
+
+# The TX engine of every Lite variant in tests/rtl/test_rtl.py (ring and
+# direct, OUTSTANDING 1/2/4, 8- and 32-bit streams, PACKET_PREFETCH,
+# TX_USER, both strides), plus builds lite_core allows that no variant uses:
+# a one-slot ring with bursts in flight at RING_LOG2 14, a direct build
+# with bursts in flight, and packets shorter than one burst (MAX_LEN 61, 5
+# and 1). The packet buffer is flattened into flops for the proof, so
+# MAX_LEN is cut to the smallest value that keeps each variant's width
+# relations (MAXW > MAX_BURST, so the word index is wider than the burst
+# count): 37 for MAX_BURST 4, 35 for 8, 66 for 16, 130 for 32. MAX_LEN
+# 65535, the only build that takes g_nolong (v_long tied low), is not
+# proven: its 16K-word buffer did not finish L2 in an hour or L4 synthesis
+# in ten minutes.
+formal:
+  enabled: true
+  engine: yosys
+  clock_model: clk2fflogic
+  induct_depth: 20
+  bounded_depth: 0
+  modules:
+    - name: axidmaz_lite_tx
+      param_sets:
+        # ring, ring_small(_txu), direct, direct_drop
+        - {RING: 1, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, TX_SLOTS: 2, MAX_LEN: 66, MAX_BURST: 16, OUTSTANDING: 1, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0, TX_USER: 0}
+        - {RING: 1, RING_LOG2: 4, DESC_STRIDE_LOG2: 4, TX_SLOTS: 1, MAX_LEN: 37, MAX_BURST: 4, OUTSTANDING: 1, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0, TX_USER: 0}
+        - {RING: 1, RING_LOG2: 4, DESC_STRIDE_LOG2: 4, TX_SLOTS: 1, MAX_LEN: 37, MAX_BURST: 4, OUTSTANDING: 1, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0, TX_USER: 1}
+        - {RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, TX_SLOTS: 1, MAX_LEN: 66, MAX_BURST: 16, OUTSTANDING: 1, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0, TX_USER: 0}
+        - {RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, TX_SLOTS: 1, MAX_LEN: 130, MAX_BURST: 32, OUTSTANDING: 1, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0, TX_USER: 0}
+        # ring_o2, ring_o4(_txu)
+        - {RING: 1, RING_LOG2: 4, DESC_STRIDE_LOG2: 6, TX_SLOTS: 2, MAX_LEN: 37, MAX_BURST: 4, OUTSTANDING: 2, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0, TX_USER: 0}
+        - {RING: 1, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, TX_SLOTS: 2, MAX_LEN: 35, MAX_BURST: 8, OUTSTANDING: 4, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0, TX_USER: 0}
+        - {RING: 1, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, TX_SLOTS: 2, MAX_LEN: 35, MAX_BURST: 8, OUTSTANDING: 4, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0, TX_USER: 1}
+        # ring_st32, ring_st32_b32, ring_st32_prefetch(_txu)
+        - {RING: 1, RING_LOG2: 6, DESC_STRIDE_LOG2: 4, TX_SLOTS: 2, MAX_LEN: 66, MAX_BURST: 16, OUTSTANDING: 4, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 0, TX_USER: 0}
+        - {RING: 1, RING_LOG2: 6, DESC_STRIDE_LOG2: 4, TX_SLOTS: 2, MAX_LEN: 130, MAX_BURST: 32, OUTSTANDING: 4, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 0, TX_USER: 0}
+        - {RING: 1, RING_LOG2: 6, DESC_STRIDE_LOG2: 4, TX_SLOTS: 2, MAX_LEN: 130, MAX_BURST: 32, OUTSTANDING: 4, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 1, TX_USER: 0}
+        - {RING: 1, RING_LOG2: 6, DESC_STRIDE_LOG2: 4, TX_SLOTS: 2, MAX_LEN: 130, MAX_BURST: 32, OUTSTANDING: 4, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 1, TX_USER: 1}
+        # direct_st32(_txu), direct_o4, direct_txu
+        - {RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, TX_SLOTS: 1, MAX_LEN: 66, MAX_BURST: 16, OUTSTANDING: 1, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 0, TX_USER: 0}
+        - {RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, TX_SLOTS: 1, MAX_LEN: 66, MAX_BURST: 16, OUTSTANDING: 1, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 0, TX_USER: 1}
+        - {RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, TX_SLOTS: 1, MAX_LEN: 37, MAX_BURST: 4, OUTSTANDING: 4, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0, TX_USER: 0}
+        - {RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, TX_SLOTS: 1, MAX_LEN: 66, MAX_BURST: 16, OUTSTANDING: 1, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0, TX_USER: 1}
+        # beyond the variants: one-slot ring with bursts in flight, short packets
+        - {RING: 1, RING_LOG2: 14, DESC_STRIDE_LOG2: 6, TX_SLOTS: 1, MAX_LEN: 37, MAX_BURST: 4, OUTSTANDING: 2, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0, TX_USER: 1}
+        - {RING: 1, RING_LOG2: 4, DESC_STRIDE_LOG2: 4, TX_SLOTS: 2, MAX_LEN: 61, MAX_BURST: 32, OUTSTANDING: 2, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 1, TX_USER: 0}
+        - {RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, TX_SLOTS: 1, MAX_LEN: 5, MAX_BURST: 16, OUTSTANDING: 2, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 0, TX_USER: 0}
+        - {RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, TX_SLOTS: 1, MAX_LEN: 1, MAX_BURST: 4, OUTSTANDING: 1, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0, TX_USER: 0}
+
+synth:
+  enabled: true
+  tolerance_pct: 25.0
+  param_sets:
+    - {RING: 1, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, TX_SLOTS: 2, MAX_LEN: 1518, MAX_BURST: 16, OUTSTANDING: 1, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0, TX_USER: 0}
+    - {RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, TX_SLOTS: 1, MAX_LEN: 1518, MAX_BURST: 16, OUTSTANDING: 1, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 0, TX_USER: 1}
+    - {RING: 1, RING_LOG2: 6, DESC_STRIDE_LOG2: 4, TX_SLOTS: 2, MAX_LEN: 1518, MAX_BURST: 32, OUTSTANDING: 4, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 1, TX_USER: 1}
