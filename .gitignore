@@ -27,3 +27,9 @@ pytest-cache-files-*/
 # Project-local, never committed
 no_commit/
 .claude/
+
+# GHDL analysis files and translate-hdl work dirs from the VHDL parity runs
+tests/vhdl/*.o
+tests/vhdl/*.cf
+tests/vhdl/.formal_*/
+tests/vhdl/.*.vvp
