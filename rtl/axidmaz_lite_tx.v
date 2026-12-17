@@ -269,6 +269,11 @@ module axidmaz_lite_tx #(
                              : {p_addr, 2'b00};
     assign rq_len  = rq_desc ? 8'd1 : {{(7-BL){1'b0}}, p_bb} - 8'd1;
 
+    // declared ahead of their first use; assigned further down
+    wire       halt_new;
+    reg  [SPW-1:0] rs;                       // slot being sent
+    wire       prime;
+
     wire slot_free = !sf[ws[SIDW-1:0]];
     wire take      = !halt_new && run && slot_free &&
                      ((RING != 0) ? fseq != prod : d_pend);
@@ -316,7 +321,7 @@ module axidmaz_lite_tx #(
 
     // new work stops on a fault of this clock too (wr_err: streamer below)
     wire       wr_err;
-    wire       halt_new = halt || wr_err || rf;
+    assign     halt_new = halt || wr_err || rf;
     wire       p_first  = (PIPE != 0) ? p_nreq : p_idx == {IW{1'b0}};   // not admitted yet
     wire       p_dry    = p_out == 3'd0;                 // PIPE: no payload burst in flight
 
@@ -401,7 +406,6 @@ module axidmaz_lite_tx #(
     localparam [1:0] S_IDLE = 2'd0, S_PRIME = 2'd1, S_SEND = 2'd2, S_RES = 2'd3;
 
     reg  [1:0]  st;
-    reg  [SPW-1:0] rs;                       // slot being sent
     reg  [LB-1:0] s_cnt;                  // bytes left
     reg  [LB-1:0] res_len;
     reg  [15:0] res_seq;
@@ -457,7 +461,7 @@ module axidmaz_lite_tx #(
     wire res_issued = (!wq || wq_ack) && (w_sent || (w_valid && w_ready));
     wire slot_ready = (PACKED != 0) ? (wb != rs) : sf[rs[SIDW-1:0]];
     wire slot_empty = (PACKED != 0) ? (wb == rs) : !(|sf);
-    wire prime = slot_ready && !halt_new && rp_room &&
+    assign prime = slot_ready && !halt_new && rp_room &&
                  (st == S_IDLE || (RQ != 0 && st == S_RES && res_issued));
 
     wire [AW-1:0] s_base;                 // first word of slot rs

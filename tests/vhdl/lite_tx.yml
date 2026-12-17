@@ -6,10 +6,6 @@
 # Needs the generated ABI files: python scripts/gen_abi.py --headers-only
 # Run with the translate-hdl parity ladder (Yosys + GHDL, OSS CAD Suite):
 #   python <translate-hdl>/scripts/parity.py tests/vhdl/lite_tx.yml --strict
-#
-# L1 needs Icarus 12 (stable). Icarus 14 devel, as shipped in recent OSS CAD
-# Suite builds, rejects axidmaz_lite_tx.v for using halt_new, rs and prime
-# before their declarations, and the whole lint layer then fails.
 
 version: 1
 name: axidmaz_lite_tx_parity
