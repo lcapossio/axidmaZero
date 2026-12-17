@@ -54,6 +54,32 @@ the first also the other steps), and the `--no-rtl` subset on Windows.
 On Windows with OSS CAD Suite, add its `bin` directory to `PATH`.
 `VERILATOR_ROOT` is derived automatically from the `verilator` found there.
 
+## VHDL translation of the Lite core
+
+`rtl/vhdl/` holds a VHDL-2008 translation of the Lite core
+(`axidmaz_lite_core` and its channel, TX, RX and memory modules), with
+the same entity, port and generic names. The Verilog in `rtl/` stays the
+reference; the VHDL is checked against it, not separately tested. It
+needs the generated `build/gen/axidmazero_lite_pkg.vhd`
+(`python scripts/gen_abi.py`), the VHDL form of the Lite ABI constants.
+CLK_HZ and IMPL_REV are integer generics. The full core is Verilog only.
+
+`tests/vhdl/*.yml` are parity manifests for the
+[translate-hdl](https://github.com/lcapossio/translateHDL) ladder: with
+Yosys and GHDL (OSS CAD Suite) in `PATH`, run
+
+```
+python <translate-hdl>/scripts/parity.py tests/vhdl/lite_core.yml --strict
+```
+
+and likewise `lite_mem.yml`, `lite_chan.yml`, `lite_tx.yml` and
+`lite_rx.yml`. Each proves the VHDL sequentially equivalent to the
+Verilog with an unbounded induction, per build parameter set: every
+channel, TX and RX build the Lite variants use plus range corners for
+the modules, and six configurations of the whole core. The TX proofs use
+shortened packet lengths (MAX_LEN 1 to 130); MAX_LEN 65535 is not proven
+(see `lite_tx.yml`). The regression does not run these proofs.
+
 ## On hardware (Arty A7-100T)
 
 Needs Vivado (2025.2 used) in `PATH` and `hw_server` running with the
