@@ -65,8 +65,9 @@ needs the generated `build/gen/axidmazero_lite_pkg.vhd`
 CLK_HZ and IMPL_REV are integer generics. The full core is Verilog only.
 
 `tests/vhdl/*.yml` are parity manifests for the
-[translate-hdl](https://github.com/lcapossio/translateHDL) ladder: with
-Yosys and GHDL (OSS CAD Suite) in `PATH`, run
+[translate-hdl](https://github.com/lcapossio/translateHDL) ladder (a
+version with the `include_dirs` manifest key, which points the Verilog
+side at `build/gen`): with Yosys and GHDL (OSS CAD Suite) in `PATH`, run
 
 ```
 python <translate-hdl>/scripts/parity.py tests/vhdl/lite_core.yml --strict

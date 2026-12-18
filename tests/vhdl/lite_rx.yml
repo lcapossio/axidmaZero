@@ -14,7 +14,8 @@ description: Verilog reference axidmaz_lite_rx vs its VHDL-2008 translation
 golden:
   language: verilog
   top: axidmaz_lite_rx
-  sources: [../../build/gen/axidmazero_lite.vh, ../../rtl/axidmaz_lite_rx.v]
+  sources: [../../rtl/axidmaz_lite_rx.v]
+  include_dirs: [../../build/gen]
 
 candidate:
   language: vhdl
