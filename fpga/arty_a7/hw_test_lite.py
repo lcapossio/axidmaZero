@@ -113,6 +113,7 @@ def main() -> int:
     ap.add_argument("--tier", choices=("ring", "direct"), default="ring", help="which bitstream (default ring)")
     ap.add_argument("--clk-mhz", type=int, choices=(100, 125, 135), default=100, help="which clock build (default 100)")
     ap.add_argument("--outstanding", type=int, choices=(1, 2, 4), default=1, help="which OUTSTANDING build (default 1)")
+    ap.add_argument("--vhdl", action="store_true", help="arty: the build of the VHDL lite core (build.py --vhdl)")
     ap.add_argument("--bit", type=Path, help="bitstream (default: the --tier/--clk-mhz build under vivado/arty_a7)")
     ap.add_argument("--port", type=int, default=3121, help="hw_server port")
     ap.add_argument("--no-program", action="store_true", help="the board already runs the lite harness")
@@ -137,6 +138,7 @@ def main() -> int:
         sub = f"lite_{args.tier}" + ("" if args.outstanding == 1 else f"_o{args.outstanding}")
         bit = args.bit or ROOT / "quartus" / "de25_nano" / sub / "axidmaz_de25_lite.sof"
     else:
+        sub += "_vhdl" if args.vhdl else ""
         bit = args.bit or ROOT / "vivado" / "arty_a7" / sub / "axidmaz_arty_lite_top.bit"
     bitfile = None if args.no_program else str(bit.resolve())
     if de25 and bitfile and not Path(bitfile).exists():
@@ -145,7 +147,8 @@ def main() -> int:
         return 1
     if bitfile and not Path(bitfile).exists():
         print(f"hw_test_lite: {bitfile} missing; run python fpga/arty_a7/build.py --only bit-lite "
-              f"--tier {args.tier} --clk-mhz {args.clk_mhz} --outstanding {args.outstanding}", file=sys.stderr)
+              f"--tier {args.tier} --clk-mhz {args.clk_mhz} --outstanding {args.outstanding}"
+              + (" --vhdl" if args.vhdl else ""), file=sys.stderr)
         return 1
 
     lib = ctypes.CDLL(str(build_lib(args.cc, args.board)))

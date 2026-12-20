@@ -81,6 +81,17 @@ the modules, and six configurations of the whole core. The TX proofs use
 shortened packet lengths (MAX_LEN 1 to 130); MAX_LEN 65535 is not proven
 (see `lite_tx.yml`). The regression does not run these proofs.
 
+The Arty lite bitstream can be built with the VHDL core in place of the
+Verilog one, the rest of the harness unchanged, and run through the same
+board tests (see [Lite core on the board](#lite-core-on-the-board)):
+
+```
+python fpga/arty_a7/build.py --only bit-lite --tier ring --vhdl   # into vivado/arty_a7/lite_ring_vhdl/
+python fpga/arty_a7/hw_test_lite.py --tier ring --vhdl
+```
+
+The ring build at 100 MHz passes all ten tests on the board.
+
 ## On hardware (Arty A7-100T)
 
 Needs Vivado (2025.2 used) in `PATH` and `hw_server` running with the
