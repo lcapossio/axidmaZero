@@ -13,7 +13,8 @@
 -- snapshot), capture into a FIFO of RX_FIFO_WORDS words, and a writer that
 -- issues INCR bursts and, in the ring tier, the RESULT write. Reset is
 -- synchronous, active low. The Verilog's simulation-only TKEEP checks
--- (`ifndef SYNTHESIS) are not translated.
+-- (`ifndef SYNTHESIS) are translated as asserts between translate_off and
+-- translate_on.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -92,7 +93,8 @@ entity axidmaz_lite_rx is
         s_axis_tvalid : in  std_logic;
         s_axis_tready : out std_logic;
         s_axis_tdata  : in  std_logic_vector((8 * 2**ST_BYTES_LOG2)-1 downto 0);
-        s_axis_tkeep  : in  std_logic_vector((2**ST_BYTES_LOG2)-1 downto 0);
+        -- may be left open: byte-wide RX ignores it (docs/abi_lite.md section 12)
+        s_axis_tkeep  : in  std_logic_vector((2**ST_BYTES_LOG2)-1 downto 0) := (others => '1');
         s_axis_tlast  : in  std_logic;
         s_axis_tuser  : in  std_logic
     );
@@ -443,6 +445,22 @@ begin
         k_nxt  <= resize(beat_bytes, CB) when admit = '1' else cnt_c;
         f_push <= k_on and keep;
         f_din  <= s_axis_tdata;
+        -- pragma translate_off
+        process (clk) is
+        begin
+            if rising_edge(clk) then
+                if rst_n = '1' and take = '1' then
+                    assert not (s_axis_tlast = '0' and s_axis_tkeep /= "1111")
+                        report "lite_rx: nonfinal word has partial TKEEP" severity error;
+                    assert not (s_axis_tlast = '1' and s_axis_tkeep /= "0001" and
+                                s_axis_tkeep /= "0011" and s_axis_tkeep /= "0111" and
+                                s_axis_tkeep /= "1111")
+                        report "lite_rx: final TKEEP must have 1 to 4 consecutive low bytes"
+                        severity error;
+                end if;
+            end if;
+        end process;
+        -- pragma translate_on
     end generate g_word_stream;
 
     -- Keep the late packet boundary checks off the occupancy arithmetic.

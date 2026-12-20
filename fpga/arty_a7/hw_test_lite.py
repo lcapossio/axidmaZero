@@ -125,6 +125,8 @@ def main() -> int:
     ap.add_argument("--cc", default=shutil.which("gcc") or shutil.which("clang") or "cc", help="C compiler")
     args = ap.parse_args()
     de25 = args.board == "de25"
+    if de25 and args.vhdl:
+        ap.error("--vhdl: only the Arty build has the VHDL core")
     if args.tests is None:
         args.tests = 0x3FF & ~(TESTS["mac"] if de25 else 0)
 

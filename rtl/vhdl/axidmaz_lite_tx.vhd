@@ -17,7 +17,8 @@
 -- entry's TLAST_TUSER flag drives TUSER on the TLAST beat.
 --
 -- Reset is synchronous, active low. The Verilog's simulation-only invariant
--- checks (`ifndef SYNTHESIS) are not translated.
+-- checks (`ifndef SYNTHESIS) are translated as asserts between
+-- translate_off and translate_on.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -469,6 +470,22 @@ begin
                 end if;
             end if;
         end process;
+        -- pragma translate_off
+        process (clk) is
+        begin
+            if rising_edge(clk) then
+                if rst_n = '1' and ch_rst = '0' then
+                    assert used_words <= CAPACITY
+                        report "lite_tx: packed RAM reservation exceeds capacity" severity error;
+                    -- Packed readiness uses pointer distance. An abandoned
+                    -- packet can advance wb only while the streamer is halted.
+                    assert not (pay_beat = '1' and r_last = '1' and kq_last = '1' and
+                                (p_bad = '1' or r_err = '1') and halt_new = '0')
+                        report "lite_tx: abandoned packed packet did not halt TX" severity error;
+                end if;
+            end if;
+        end process;
+        -- pragma translate_on
     end generate g_pack_ram;
     g_wa2 : if PACKED = 0 and SW /= 0 generate
         packed_room     <= '1';
@@ -1063,6 +1080,22 @@ begin
     mem_quiet    <= rd_idle and b2sl(st /= S_RES) and rp_dry and
                     (halt or (slot_empty and b2sl(st = S_IDLE)));
     quiet        <= rd_idle and slot_empty and b2sl(st = S_IDLE) and rp_dry;
+
+    -- pragma translate_off
+    -- PIPE admission: R_VAL is entered with v_w low, and on its second
+    -- clock the values registered on the first equal the live ones
+    process (clk) is
+    begin
+        if rising_edge(clk) then
+            assert not (rst_n = '1' and rst_q /= R_VAL and v_w = '1')
+                report "lite_tx: v_w set outside R_VAL" severity error;
+            assert not (rst_n = '1' and PIPE /= 0 and rst_q = R_VAL and v_w = '1' and
+                        (pay_q /= pay_w or bb0_q /= bb0 or
+                         left0_q /= pay_w - resize(bb0, LW+1) or fp1_q /= fseq + 1))
+                report "lite_tx: admission values moved during R_VAL" severity error;
+        end if;
+    end process;
+    -- pragma translate_on
 
     -- TX_USER: the TLAST_TUSER flag of the packet being sent, taken with its
     -- length at prime; TUSER on its TLAST beat only. Without TX_USER the

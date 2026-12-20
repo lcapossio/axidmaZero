@@ -83,6 +83,8 @@ master and packet streams, and expose the AXI4-Lite registers to your
 driver. Run `python scripts/gen_abi.py` and add `build/gen` to the
 Verilog include path. The [integration guide](docs/integration.md)
 covers core selection, port widths, driver setup, and reference designs.
+Lite also comes as VHDL-2008 in [rtl/vhdl/](rtl/vhdl/), proven equivalent
+to the Verilog ([VHDL translation](docs/testing.md#vhdl-translation-of-the-lite-core)).
 
 ## Build from source
 
@@ -102,7 +104,7 @@ for the other core profiles, the DE25-Nano, and latency and soak tests.
 
 | Path | Contents |
 |---|---|
-| [rtl/](rtl/) | Lite and Full cores, queues, and AXI movers |
+| [rtl/](rtl/) | Lite and Full cores, queues, and AXI movers; Lite in VHDL in [rtl/vhdl/](rtl/vhdl/) |
 | [abi/](abi/) | Register, descriptor, and mover definitions |
 | [fpga/](fpga/) | Board harnesses and reference systems |
 | [sw/](sw/) | Bare-metal, Zephyr, and Linux drivers |

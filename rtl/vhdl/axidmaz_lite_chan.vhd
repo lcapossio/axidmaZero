@@ -12,7 +12,8 @@
 -- interrupt causes with count/age moderation, and the first-fault record.
 -- rd_data is combinational from rd_addr; a write takes effect at the edge
 -- with wr_en. Reset is synchronous, active low. The Verilog's simulation-only
--- invariant checks (`ifndef SYNTHESIS) are not translated.
+-- invariant checks (`ifndef SYNTHESIS) are translated as asserts between
+-- translate_off and translate_on.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -106,7 +107,6 @@ architecture rtl of axidmaz_lite_chan is
     constant RING_B   : boolean := RING /= 0;
     constant HAS_DROP : boolean := (IS_RX /= 0) and (RX_DROP /= 0);
     constant HAS_TXU  : boolean := (IS_RX = 0) and (TX_USER /= 0);
-    constant SPAN_LOG2 : integer := RING_LOG2 + DESC_STRIDE_LOG2;
 
     signal state     : std_logic_vector(2 downto 0);
     signal done      : unsigned(15 downto 0);
@@ -190,6 +190,10 @@ begin
     -- CONFIGURE: the ring base must be aligned to the ring span (an aligned
     -- ring cannot cross the end of the 32-bit space)
     g_base : if RING /= 0 generate
+        -- declared here, not for the whole architecture: a direct build
+        -- never evaluates the sum (the Verilog leaves its localparam unused)
+        constant SPAN_LOG2 : integer := RING_LOG2 + DESC_STRIDE_LOG2;
+    begin
         cfg_ok <= b2sl(unsigned(ring_base(SPAN_LOG2-1 downto 0)) = 0);
     end generate g_base;
     g_nobase : if RING = 0 generate
@@ -497,6 +501,37 @@ begin
             rd_data <= (others => '0');
         end if;
     end process;
+
+    -- pragma translate_off
+    -- invariants the timing restructure relies on
+    b_inv : block is
+        signal arm_seen : std_logic;       -- an accepted IRQ_ARM since rst_n
+    begin
+        process (clk) is
+        begin
+            if rising_edge(clk) then
+                if rst_n = '0' then
+                    arm_seen <= '0';
+                elsif arm_ok = '1' then
+                    arm_seen <= '1';
+                end if;
+                if rst_n = '1' then
+                    assert not (RING /= 0 and unsigned(prod) - done > ENTRIES(15 downto 0))
+                        report "lite_chan: occupancy PROD - DONE above ENTRIES" severity error;
+                    assert not (RING /= 0 and cpl = '1' and unsigned(prod) = done)
+                        report "lite_chan: completion with an empty ring" severity error;
+                    assert cmd_rst = (w_cmd and c_rst)
+                        report "lite_chan: cmd_rst disagrees with the CMD decode" severity error;
+                    assert not (armed = '1' and arm_seen /= '1')
+                        report "lite_chan: armed without an IRQ_ARM (moderation counters unset)"
+                        severity error;
+                    assert not (armed = '1' and m_p1 /= m_t + 1)
+                        report "lite_chan: m_p1 is not m_t + 1" severity error;
+                end if;
+            end if;
+        end process;
+    end block b_inv;
+    -- pragma translate_on
 
     -- LEN.TLAST_TUSER: a register only on a TX channel with TX_USER
     g_tlast_tuser : if HAS_TXU generate

@@ -12,7 +12,8 @@
 -- packet streams, one AXI4-Lite CSR slave and one interrupt output.
 -- CLK_HZ and IMPL_REV, 32- and 16-bit vector parameters in the Verilog,
 -- are integer generics here. Reset is synchronous, active low. The
--- Verilog's simulation-only check (`ifndef SYNTHESIS) is not translated.
+-- Verilog's simulation-only check (`ifndef SYNTHESIS) is translated as an
+-- assert between translate_off and translate_on.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -109,7 +110,8 @@ entity axidmaz_lite_core is
         m_axi_bready   : out std_logic;
 
         m_axis_tkeep   : out std_logic_vector((2**ST_BYTES_LOG2)-1 downto 0);
-        s_axis_tkeep   : in  std_logic_vector((2**ST_BYTES_LOG2)-1 downto 0);
+        -- may be left open: byte-wide RX ignores it (docs/abi_lite.md section 12)
+        s_axis_tkeep   : in  std_logic_vector((2**ST_BYTES_LOG2)-1 downto 0) := (others => '1');
         m_axis_tuser   : out std_logic
     );
 end entity axidmaz_lite_core;
@@ -547,5 +549,17 @@ begin
             m_axi_awready => m_axi_awready, m_axi_wdata => m_axi_wdata, m_axi_wstrb => m_axi_wstrb,
             m_axi_wlast => m_axi_wlast, m_axi_wvalid => m_axi_wvalid, m_axi_wready => m_axi_wready,
             m_axi_bresp => m_axi_bresp, m_axi_bvalid => m_axi_bvalid, m_axi_bready => m_axi_bready);
+
+    -- pragma translate_off
+    -- wr_addr / wr_data / wr_strb serve both capture and commit: no new
+    -- AW or W may be accepted on the commit clock
+    process (clk) is
+    begin
+        if rising_edge(clk) then
+            assert not (rst_n = '1' and wr_en = '1' and (aw_fire = '1' or w_fire = '1'))
+                report "lite_core: CSR handshake on the commit clock" severity error;
+        end if;
+    end process;
+    -- pragma translate_on
 
 end architecture rtl;

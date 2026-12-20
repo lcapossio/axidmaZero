@@ -2071,7 +2071,8 @@ PG278 frame buffer); TDEST multichannel scheduling (initially); per-beat
 sideband preservation; hardware genlock buffer
 pools, weaving/deinterlacing, tiled/compressed layouts, negative stride
 (later); CSC/scaling/debayer (never in this project); keyhole/FIXED bursts (initially);
-VHDL port until the Verilog is stable; RSS/TSO/checksum inside the DMA
+VHDL port of the Full core until its Verilog is stable (Lite has one,
+`rtl/vhdl/`); RSS/TSO/checksum inside the DMA
 (checksum stays in emacZero); one frequency promise for every
 width/frontend/CDC combination.
 

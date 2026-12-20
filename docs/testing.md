@@ -62,12 +62,17 @@ the same entity, port and generic names. The Verilog in `rtl/` stays the
 reference; the VHDL is checked against it, not separately tested. It
 needs the generated `build/gen/axidmazero_lite_pkg.vhd`
 (`python scripts/gen_abi.py`), the VHDL form of the Lite ABI constants.
-CLK_HZ and IMPL_REV are integer generics. The full core is Verilog only.
+CLK_HZ and IMPL_REV are integer generics. The VHDL checks its generics
+with asserts of severity failure where the Verilog uses `AXDZ_CHECK`;
+Vivado acts on them only with `synth_design -assert`, which the Arty
+build passes. The Verilog's simulation-only invariant checks are asserts
+between `translate_off` and `translate_on`. The full core is Verilog only.
 
 `tests/vhdl/*.yml` are parity manifests for the
-[translate-hdl](https://github.com/lcapossio/translateHDL) ladder (a
-version with the `include_dirs` manifest key, which points the Verilog
-side at `build/gen`): with Yosys and GHDL (OSS CAD Suite) in `PATH`, run
+[translate-hdl](https://github.com/lcapossio/translateHDL) ladder
+(0.8.0 or later, for the `include_dirs` manifest key, which points the
+Verilog side at `build/gen`): with Yosys and GHDL (OSS CAD Suite) in
+`PATH`, run
 
 ```
 python <translate-hdl>/scripts/parity.py tests/vhdl/lite_core.yml --strict

@@ -60,7 +60,10 @@ read_verilog [concat [list \
 read_xdc fpga/arty_a7/constraints/arty_a7.xdc
 read_xdc fpga/arty_a7/constraints/arty_a7_eth.xdc
 
-synth_design -top $top -part $part -flatten_hierarchy rebuilt -generic DESCRIPTOR_RING=$ring -generic CLK_MHZ=$mhz -generic OUTSTANDING=$outst
+# The VHDL core checks its generics with asserts of severity failure (the
+# Verilog's AXDZ_CHECK); Vivado acts on them only with -assert.
+set assert_opt [expr {$lang eq "vhdl" ? "-assert" : ""}]
+synth_design -top $top -part $part -flatten_hierarchy rebuilt -generic DESCRIPTOR_RING=$ring -generic CLK_MHZ=$mhz -generic OUTSTANDING=$outst {*}$assert_opt
 report_utilization -file $outdir/utilization_synth.rpt
 opt_design
 place_design
