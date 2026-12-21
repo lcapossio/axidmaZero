@@ -66,7 +66,13 @@ CLK_HZ and IMPL_REV are integer generics. The VHDL checks its generics
 with asserts of severity failure where the Verilog uses `AXDZ_CHECK`;
 Vivado acts on them only with `synth_design -assert`, which the Arty
 build passes. The Verilog's simulation-only invariant checks are asserts
-between `translate_off` and `translate_on`. The full core is Verilog only.
+between `translate_off` and `translate_on`. `s_axis_tkeep` defaults to all
+ones, so a byte-wide integration may leave it open as with the Verilog;
+with a 32-bit stream an open TKEEP then means every beat is a full word,
+where the Verilog's floats. The proofs below cover 0/1 values only: in
+simulation, unknown (X) inputs can propagate differently in the two
+languages, though reserved-field tests are reductions so that an unknown
+reserved bit gives X in both. The full core is Verilog only.
 
 `tests/vhdl/*.yml` are parity manifests for the
 [translate-hdl](https://github.com/lcapossio/translateHDL) ladder

@@ -136,6 +136,8 @@ def main() -> int:
                                     "Fmax = 1000 / (period - WNS) per period; the spread shows how much the "
                                     "result depends on the constraint")
     args = ap.parse_args()
+    if args.vhdl and args.only != "bit-lite":
+        ap.error("--vhdl applies only to --only bit-lite")
 
     vivado = shutil.which("vivado")
     if vivado is None:

@@ -318,7 +318,8 @@ begin
     aseq <= fseq when RING /= 0 else unsigned(done_seq);
 
     v_len <= unsigned(d_c(15 downto 0));
-    v_rsv <= b2sl(unsigned(d_c(31 downto 17)) /= 0) when RING /= 0 else d_c(17);
+    -- a reduction, not /= 0: an unknown reserved bit gives X, as in the Verilog
+    v_rsv <= (or d_c(31 downto 17)) when RING /= 0 else d_c(17);
     v_end <= ('0' & unsigned(d_a)) + resize(v_len, 33);
 
     g_big : if RX_CAP_MAX < 65532 generate

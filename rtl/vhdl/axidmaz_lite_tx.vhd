@@ -311,8 +311,9 @@ begin
     g_vctl : if TU = 0 generate
         v_ctl <= a_ctl(16) & v_len(LB-1 downto 0);
     end generate g_vctl;
-    v_rsv   <= b2sl(unsigned(a_ctl(31 downto 18)) /= 0) when RING /= 0 and TU /= 0 else
-               b2sl(unsigned(a_ctl(31 downto 17)) /= 0) when RING /= 0 else
+    -- reductions, not /= 0: an unknown reserved bit gives X, as in the Verilog
+    v_rsv   <= (or a_ctl(31 downto 18)) when RING /= 0 and TU /= 0 else
+               (or a_ctl(31 downto 17)) when RING /= 0 else
                a_ctl(18) when TU /= 0 else
                a_ctl(17);
     v_round <= ('0' & unsigned(v_len)) + 3;
@@ -475,7 +476,7 @@ begin
         begin
             if rising_edge(clk) then
                 if rst_n = '1' and ch_rst = '0' then
-                    assert used_words <= CAPACITY
+                    assert not (used_words > CAPACITY)   -- silent on unknowns, as the Verilog
                         report "lite_tx: packed RAM reservation exceeds capacity" severity error;
                     -- Packed readiness uses pointer distance. An abandoned
                     -- packet can advance wb only while the streamer is halted.
@@ -1087,11 +1088,15 @@ begin
     process (clk) is
     begin
         if rising_edge(clk) then
-            assert not (rst_n = '1' and rst_q /= R_VAL and v_w = '1')
+            -- a difference counts only where a bit definitely differs: the
+            -- Verilog's != is X on unknown bits, and its $error stays silent
+            assert not (rst_n = '1' and (or (rst_q xor R_VAL)) = '1' and v_w = '1')
                 report "lite_tx: v_w set outside R_VAL" severity error;
             assert not (rst_n = '1' and PIPE /= 0 and rst_q = R_VAL and v_w = '1' and
-                        (pay_q /= pay_w or bb0_q /= bb0 or
-                         left0_q /= pay_w - resize(bb0, LW+1) or fp1_q /= fseq + 1))
+                        ((or std_logic_vector(pay_q xor pay_w)) = '1' or
+                         (or std_logic_vector(bb0_q xor bb0)) = '1' or
+                         (or std_logic_vector(left0_q xor (pay_w - resize(bb0, LW+1)))) = '1' or
+                         (or std_logic_vector(fp1_q xor (fseq + 1))) = '1'))
                 report "lite_tx: admission values moved during R_VAL" severity error;
         end if;
     end process;

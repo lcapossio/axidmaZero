@@ -232,7 +232,7 @@ begin
 
     -- completions and moderation
     done_nx <= done + u1(cpl);
-    arm_bad <= w_arm and b2sl(unsigned(wr_data(31 downto 16)) /= 0);
+    arm_bad <= w_arm and (or wr_data(31 downto 16));
     arm_ok  <= w_arm and not arm_bad;
     arm_now <= arm_ok and b2sl(unsigned(wr_data(15 downto 0)) = done_nx);
     n_inc   <= cpl and b2sl(m_n /= x"FF");
@@ -373,10 +373,11 @@ begin
                     d_sub     <= '1';
                     d_addr    <= addr_r;
                     d_len     <= wr_data(16 downto 0);
+                    -- reductions, so an unknown reserved bit gives X as in the Verilog
                     if HAS_TXU then
-                        d_len_rsv <= b2sl(unsigned(wr_data(31 downto 18)) /= 0);
+                        d_len_rsv <= or wr_data(31 downto 18);
                     else
-                        d_len_rsv <= b2sl(unsigned(wr_data(31 downto 17)) /= 0);
+                        d_len_rsv <= or wr_data(31 downto 17);
                     end if;
                     busy      <= '1';
                     d_valid   <= '0';
@@ -520,12 +521,13 @@ begin
                         report "lite_chan: occupancy PROD - DONE above ENTRIES" severity error;
                     assert not (RING /= 0 and cpl = '1' and unsigned(prod) = done)
                         report "lite_chan: completion with an empty ring" severity error;
-                    assert cmd_rst = (w_cmd and c_rst)
+                    -- definite mismatches only: the Verilog's != is X on unknowns
+                    assert (cmd_rst xor (w_cmd and c_rst)) /= '1'
                         report "lite_chan: cmd_rst disagrees with the CMD decode" severity error;
                     assert not (armed = '1' and arm_seen /= '1')
                         report "lite_chan: armed without an IRQ_ARM (moderation counters unset)"
                         severity error;
-                    assert not (armed = '1' and m_p1 /= m_t + 1)
+                    assert not (armed = '1' and (or std_logic_vector(m_p1 xor (m_t + 1))) = '1')
                         report "lite_chan: m_p1 is not m_t + 1" severity error;
                 end if;
             end if;
