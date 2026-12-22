@@ -1957,9 +1957,15 @@ recovery below is not implemented there):
   Python model (`model/axidmazero_model/lite.py`), with AXI protocol
   checks and random backpressure. They cover seven builds: ring, a small
   ring with `RX_DROP`, direct, direct with `RX_DROP`, ring with 2 and with
-  4 AXI bursts in flight (`OUTSTANDING`), and direct with 4.
+  4 AXI bursts in flight (`OUTSTANDING`), and direct with 4. Further builds
+  cover 32-bit streams, `PACKET_PREFETCH` and `TX_USER`. Four more use
+  `ADDR_BITS` 40 or 64 in both tiers. Their TX and RX windows differ, and
+  every AXI address is checked against its channel's window.
 - **C driver co-simulation:** `scripts/run_cosim.py` with variants
   `lite`, `lite_direct` and `lite_emac`, and `tests/cosim/cosim_lite.cpp`.
+  `lite_a40` (ring tier, `ADDR_BITS` 40) and `lite_direct_a64` (direct
+  tier, 64) put DMA memory above 4 GiB, so every access depends on the
+  `ADDR_HI` window the driver programs.
   The driver source, as it would run on a board, drives the Verilated
   core. The tests cover:
   - probe, and TX and RX traffic with random backpressure;

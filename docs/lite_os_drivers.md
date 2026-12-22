@@ -16,6 +16,12 @@ cache). The same driver source runs in the Verilator co-simulation and in
 the Arty board test, so the register-level behavior the OS drivers rely
 on is the co-simulated behavior.
 
+Both drivers probe every Lite ABI from 0.6 to 0.9. On a core built with
+`ADDR_BITS` above 32 (ABI 0.9, per-channel `ADDR_HI` windows), they use
+window 0, the low 4 GiB, which their buffers come from. Only the
+bare-metal API selects another window (`axdz_lite_set_window()`, or a
+ring above 4 GiB).
+
 The lite C driver and the headers it includes are dual-licensed
 `GPL-2.0-only OR Apache-2.0`, as are the Linux provider files. The Zephyr
 files are Apache-2.0.
@@ -114,7 +120,8 @@ Behavior, as a client of `xilinx_dma` sees it:
 
 - **`dmaengine_prep_slave_single()` / `prep_slave_sg`:**
   - Takes one segment, 4-byte aligned, below 4 GiB (the DMA mask is 32
-    bits).
+    bits). A core built with `ADDR_BITS` above 32 (ABI 0.9) probes, and
+    both channels stay in window 0, the low 4 GiB.
   - TX: 1 to MAX_LEN bytes.
   - RX: a multiple of 4, up to RX_CAP_MAX. The length is rounded down to
     whole words.

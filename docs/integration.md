@@ -6,7 +6,7 @@
 |---|---|---|
 | Top module | `axidmaz_lite_core` | `axidmaz_core` |
 | Register control | 32-bit AXI4-Lite | 32-bit AXI4-Lite |
-| Memory master | One 32-bit AXI4 master for descriptors and payload | 32–512-bit AXI4 payload bus, with a merged or separate queue master |
+| Memory master | One 32-bit AXI4 master for descriptors and payload; 32-bit addresses, or up to 64 with one 4 GiB window per channel | 32–512-bit AXI4 payload bus, with a merged or separate queue master; 32- to 64-bit addresses |
 | Packet streams | One TX and one RX stream, 8 or 32 bits wide | One TX and one RX stream, 8–512 bits wide |
 | Submission | Direct registers or one buffer per ring descriptor | Native submission and completion rings with optional multi-buffer TX gather and RX spill |
 
@@ -22,7 +22,8 @@ AXI4-Stream and 32-bit memory interfaces. Lite selects 32-bit packet
 streams with `ST_BYTES_LOG2=2` and reports the width through `BUS_INFO`.
 See the [packed-beat rules](abi_lite.md#12-rx).
 Use a bare-metal library, Linux module, or Zephyr firmware built with
-the updated Lite driver to probe an ABI 0.7 image.
+the updated Lite driver to probe an ABI 0.7 image (0.8 for `TX_USER`,
+0.9 for `ADDR_BITS` above 32).
 
 ### Stream TUSER
 
@@ -79,6 +80,28 @@ with 32-bit streams, two TX slots, and multiple outstanding bursts.
 TX shares the packet RAM across short frames. RX prefetches descriptors
 in ring order and defers errors in younger entries until earlier packets
 have retired.
+
+### Lite addresses above 4 GiB
+
+Lite's descriptors, ring base and buffer addresses are 32-bit. To reach
+memory above 4 GiB, build it with `ADDR_BITS` from 33 to 64: the AXI
+address ports get that width, and each channel gains an `ADDR_HI`
+register that supplies address bits `ADDR_BITS-1:32` of every access the
+channel makes. Each channel therefore works in one 4 GiB window, which
+software chooses while the channel is `DISABLED`. The TX and RX windows
+may differ. A buffer must lie inside its channel's window, so it cannot
+cross a 4 GiB boundary. The build reports ABI 0.9 and sets
+`LITE_INFO.ADDR_HI`; `BUS_INFO` reports the address width
+([Lite ABI](abi_lite.md) section 10). With the default `ADDR_BITS=32`,
+the core is unchanged and reports the same ABI as before.
+
+The bare-metal driver takes the ring tier's window from the ring's
+device address (`axdz_lite_configure_dma()`). In the direct tier,
+`axdz_lite_set_window()` chooses the window before configuring. The
+driver refuses buffers outside the window, and completions carry the full
+64-bit address. The Linux and Zephyr drivers accept ABI 0.9 images and
+keep both channels in the low 4 GiB (window 0). The Linux driver sets a
+32-bit DMA mask.
 
 Generate the headers from the repository root and include `build/gen`
 in the HDL search path.

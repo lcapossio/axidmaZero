@@ -20,7 +20,8 @@ boards is exercised in simulation:
   the streams run through emacZero's MAC in MII loopback.
 
 Variants: `core` and `emac` (the full core, alone and behind emacZero),
-`lite`, `lite_direct` and `lite_emac` (the lite core), and `lite_arty`
+`lite`, `lite_direct`, `lite_emac`, `lite_a40` and `lite_direct_a64`
+(the lite core; the last two with DMA memory above 4 GiB), and `lite_arty`
 and `lite_arty_direct` (the Arty board test against the Verilated
 harness). What each covers: docs/architecture.md sections 15 and 16.
 
