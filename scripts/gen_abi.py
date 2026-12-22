@@ -599,6 +599,64 @@ def gen_lite_vh(abi: LiteABI) -> str:
     return "\n".join(o) + "\n"
 
 
+def gen_lite_vhd(abi: LiteABI) -> str:
+    """The constants of gen_lite_vh as a VHDL package, for the VHDL translation.
+
+    Same names and values. Sized constants are std_logic_vector (every width
+    is a multiple of 4, so x"..." literals fit exactly); the rest integer.
+    """
+    P, m = abi.prefix, abi.meta
+    o = [f"-- {LITE_NOTE}",
+         "-- SPDX-License-Identifier: Apache-2.0",
+         "-- axidmaZero lite personality constants (the VHDL form of axidmazero_lite.vh).",
+         "",
+         "library ieee;",
+         "use ieee.std_logic_1164.all;",
+         "",
+         "package axidmazero_lite_pkg is"]
+
+    def lp(name: str, value: int, width: int = 32) -> None:
+        if value >> width or width % 4:
+            raise SystemExit(f"gen_abi: {name} = {value:#x} does not fit in {width} bits")
+        o.append(f"    constant {name} : std_logic_vector({width - 1} downto 0) := "
+                 f'x"{value:0{width // 4}X}";')
+
+    def lpi(name: str, value: int) -> None:
+        o.append(f"    constant {name} : integer := {value};")
+
+    lp(f"{P}_ID", m["id"])
+    lp(f"{P}_VERSION_WORD", abi.version_word())
+    lp(f"{P}_CAPS0", abi.caps0())
+    for k in LITE_META_INT:
+        if k != "id":
+            lpi(ident(P, k), m[k])
+    for e in abi.enums.values():
+        width = 8 if e.name == "errclass" else 4
+        for n, v in e.values.items():
+            lp(ident(P, e.name, n), v, width)
+    for n, b in abi.caps.items():
+        lpi(ident(P, "cap", n, "bit"), b)
+    for r in abi.mgmt_regs:
+        lp(ident(P, "reg", r.name), r.offset, 16)
+    for r in abi.chan_regs:
+        lp(ident(P, "creg", r.name), r.offset, 8)
+    for kind, regs in (("reg", abi.mgmt_regs), ("creg", abi.chan_regs)):
+        for r in regs:
+            if isinstance(r.reset, int):
+                lp(ident(P, kind, r.name, "reset_value"), r.reset)
+    for base, fields in ([(f"{P}_{r.name}", r.fields) for r in abi.mgmt_regs + abi.chan_regs]
+                         + [(f"{P}_DESC_CONTROL", abi.control), (f"{P}_DESC_RESULT", abi.result)]):
+        for f in fields:
+            lpi(ident(base, f.name, "lsb"), f.lsb)
+            lpi(ident(base, f.name, "width"), f.width)
+    lp(f"{P}_DESC_CONTROL_RESERVED", abi.control_reserved)
+    lpi(f"{P}_DESC_SIZE", abi.ring.nbytes)
+    for f in abi.ring.fields:
+        lpi(ident(P, "desc", f.name, "off"), f.offset)
+    o.append("end package axidmazero_lite_pkg;")
+    return "\n".join(o) + "\n"
+
+
 def md_lite_regs(lregs) -> str:
     """md_regs plus each register's tier and the LITE_INFO bit it needs."""
     o = ["| Offset | Name | Tier | Access | Reset | Description |", "|---|---|---|---|---|---|"]
@@ -660,7 +718,8 @@ def main() -> int:
                args.out / "axidmazero_mover.vh": gen_mover_vh(spec),
                args.out / "axidmazero_profiles.vh": gen_profiles_vh(abi),
                args.out / "axidmazero_lite_abi.h": gen_lite_c(lite),
-               args.out / "axidmazero_lite.vh": gen_lite_vh(lite)}
+               args.out / "axidmazero_lite.vh": gen_lite_vh(lite),
+               args.out / "axidmazero_lite_pkg.vhd": gen_lite_vhd(lite)}
 
     if args.check:
         stale = [name for name, now, new in docs.values() if new != now]

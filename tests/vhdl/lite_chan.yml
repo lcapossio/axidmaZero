@@ -1,0 +1,56 @@
+# axidmaZero - parity manifest: rtl/axidmaz_lite_chan.v vs rtl/vhdl/axidmaz_lite_chan.vhd
+# Author: Leonardo Capossio - bard0 design - hello@bard0.com
+# Copyright (c) 2026 Leonardo Capossio
+# SPDX-License-Identifier: Apache-2.0
+#
+# Needs the generated ABI files: python scripts/gen_abi.py --headers-only
+# Run with the translate-hdl parity ladder (Yosys + GHDL, OSS CAD Suite):
+#   python <translate-hdl>/scripts/parity.py tests/vhdl/lite_chan.yml --strict
+
+version: 1
+name: axidmaz_lite_chan_parity
+description: Verilog reference axidmaz_lite_chan vs its VHDL-2008 translation
+
+golden:
+  language: verilog
+  top: axidmaz_lite_chan
+  sources: [../../rtl/axidmaz_lite_chan.v]
+  include_dirs: [../../build/gen]
+
+candidate:
+  language: vhdl
+  std: "08"
+  top: axidmaz_lite_chan
+  sources: [../../rtl/vhdl/axidmaz_pkg.vhd, ../../build/gen/axidmazero_lite_pkg.vhd,
+            ../../rtl/vhdl/axidmaz_lite_chan.vhd]
+
+interface:
+  top: axidmaz_lite_chan
+
+# Every channel lite_core builds: TX and RX, ring and direct, RX_DROP on RX,
+# TX_USER on TX, both descriptor strides and both ends of the ring range.
+formal:
+  enabled: true
+  engine: yosys
+  clock_model: clk2fflogic
+  induct_depth: 20
+  bounded_depth: 0
+  modules:
+    - name: axidmaz_lite_chan
+      param_sets:
+        - {IS_RX: 0, RING: 1, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_DROP: 0, TX_USER: 0}
+        - {IS_RX: 0, RING: 1, RING_LOG2: 4, DESC_STRIDE_LOG2: 4, RX_DROP: 0, TX_USER: 1}
+        - {IS_RX: 0, RING: 1, RING_LOG2: 14, DESC_STRIDE_LOG2: 6, RX_DROP: 0, TX_USER: 0}
+        - {IS_RX: 0, RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_DROP: 0, TX_USER: 0}
+        - {IS_RX: 0, RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_DROP: 0, TX_USER: 1}
+        - {IS_RX: 1, RING: 1, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_DROP: 0, TX_USER: 0}
+        - {IS_RX: 1, RING: 1, RING_LOG2: 6, DESC_STRIDE_LOG2: 4, RX_DROP: 1, TX_USER: 0}
+        - {IS_RX: 1, RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_DROP: 0, TX_USER: 0}
+        - {IS_RX: 1, RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_DROP: 1, TX_USER: 0}
+
+synth:
+  enabled: true
+  tolerance_pct: 25.0
+  param_sets:
+    - {IS_RX: 0, RING: 1, TX_USER: 0}
+    - {IS_RX: 1, RING: 0, RX_DROP: 1}

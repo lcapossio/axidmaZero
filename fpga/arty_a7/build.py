@@ -9,14 +9,14 @@ out-of-context resource/Fmax runs of each RTL block per profile.
     python fpga/arty_a7/build.py                     # bitstream + OOC runs
     python fpga/arty_a7/build.py --only bit          # bitstream only
     python fpga/arty_a7/build.py --only bit-lite     # lite core test bitstream (--tier ring|direct,
-                                                     # --clk-mhz 100|125|135)
+                                                     # --clk-mhz 100|125|135; --vhdl: the VHDL core)
     python fpga/arty_a7/build.py --fcapz <dir>       # fcapz checkout (default: the fcapz submodule)
     python fpga/arty_a7/build.py --only ooc --top axidmaz_lite_core --sweep 5.0,5.5,6.0
                                                      # OOC at several periods, Fmax per period and best
 
 The lite bitstream (fpga/arty_a7/rtl/axidmaz_arty_lite_top.v, emacZero on
 the board's PHY, run by hw_test_lite.py) is built only when asked for.
-Output goes to vivado/arty_a7/ (the lite one to vivado/arty_a7/lite_<tier>[_o<N>][_<MHz>]/). Vivado and Verilator come from PATH.
+Output goes to vivado/arty_a7/ (the lite one to vivado/arty_a7/lite_<tier>[_o<N>][_<MHz>][_vhdl]/). Vivado and Verilator come from PATH.
 """
 
 from __future__ import annotations
@@ -87,9 +87,10 @@ GEN = ROOT / "build" / "gen"
 SCRIPTS = Path(__file__).resolve().parent / "scripts"
 
 
-def lite_subdir(tier: str, mhz: int, outstanding: int = 1) -> str:
+def lite_subdir(tier: str, mhz: int, outstanding: int = 1, vhdl: bool = False) -> str:
     """Output folder of a lite bitstream (hw_test_lite.py uses the same)."""
-    return f"lite_{tier}" + ("" if outstanding == 1 else f"_o{outstanding}") + ("" if mhz == 100 else f"_{mhz}")
+    return (f"lite_{tier}" + ("" if outstanding == 1 else f"_o{outstanding}")
+            + ("" if mhz == 100 else f"_{mhz}") + ("_vhdl" if vhdl else ""))
 
 
 def run(cmd: list[str], log: Path | None = None) -> int:
@@ -126,6 +127,7 @@ def main() -> int:
     ap.add_argument("--tier", choices=("ring", "direct"), default="ring", help="lite bitstream tier")
     ap.add_argument("--clk-mhz", type=int, choices=(100, 125, 135), default=100, help="lite bitstream system clock")
     ap.add_argument("--outstanding", type=int, choices=(1, 2, 4), default=1, help="lite bitstream AXI bursts in flight")
+    ap.add_argument("--vhdl", action="store_true", help="lite bitstream: build the VHDL translation of the lite core (rtl/vhdl/)")
     ap.add_argument("--period", type=float, help="OOC clock period in ns for every block (default: per block)")
     ap.add_argument("--phys-opt", action="store_true", help="use aggressive physical optimization and Explore routing in OOC runs")
     ap.add_argument("--top", choices=sorted(OOC_BLOCKS), action="append", help="OOC runs of this block only")
@@ -134,6 +136,8 @@ def main() -> int:
                                     "Fmax = 1000 / (period - WNS) per period; the spread shows how much the "
                                     "result depends on the constraint")
     args = ap.parse_args()
+    if args.vhdl and args.only != "bit-lite":
+        ap.error("--vhdl applies only to --only bit-lite")
 
     vivado = shutil.which("vivado")
     if vivado is None:
@@ -153,18 +157,18 @@ def main() -> int:
         if not (ROOT / "emacZero" / "rtl" / "eth_mac_sys.f").exists():
             print("build: emacZero submodule missing; run git submodule update --init emacZero", file=sys.stderr)
             return 1
-        out = OUT / lite_subdir(args.tier, args.clk_mhz, args.outstanding)
+        out = OUT / lite_subdir(args.tier, args.clk_mhz, args.outstanding, args.vhdl)
         log = out / "build.log"
         rc = run(base + ["-source", str(SCRIPTS / "build_arty_lite.tcl"), "-tclargs", fcapz.as_posix(),
                          GEN.as_posix(), out.as_posix(), str(args.jobs), "1" if args.tier == "ring" else "0",
-                         str(args.clk_mhz), str(args.outstanding)], log)
+                         str(args.clk_mhz), str(args.outstanding), "vhdl" if args.vhdl else "verilog"], log)
         for line in results(log, "AXDZ_RESULT"):
             print("build:", line)
         if rc:
             print(f"build: lite bitstream build failed, see {log}", file=sys.stderr)
             return 1
         u = utilization(out / "utilization_route.rpt")
-        print(f"build: lite {args.tier} OUTSTANDING {args.outstanding} harness at {args.clk_mhz} MHz  LUT {u['lut']}  LUTRAM {u['lutram']}  FF {u['ff']}  BRAM {u['bram']}")
+        print(f"build: lite {args.tier} OUTSTANDING {args.outstanding}{' VHDL' if args.vhdl else ''} harness at {args.clk_mhz} MHz  LUT {u['lut']}  LUTRAM {u['lutram']}  FF {u['ff']}  BRAM {u['bram']}")
         return 0
 
     if args.only in (None, "bit"):

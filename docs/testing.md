@@ -54,6 +54,55 @@ the first also the other steps), and the `--no-rtl` subset on Windows.
 On Windows with OSS CAD Suite, add its `bin` directory to `PATH`.
 `VERILATOR_ROOT` is derived automatically from the `verilator` found there.
 
+## VHDL translation of the Lite core
+
+`rtl/vhdl/` holds a VHDL-2008 translation of the Lite core
+(`axidmaz_lite_core` and its channel, TX, RX and memory modules), with
+the same entity, port and generic names. The Verilog in `rtl/` stays the
+reference; the VHDL is checked against it, not separately tested. It
+needs the generated `build/gen/axidmazero_lite_pkg.vhd`
+(`python scripts/gen_abi.py`), the VHDL form of the Lite ABI constants.
+CLK_HZ and IMPL_REV are integer generics. The VHDL checks its generics
+with asserts of severity failure where the Verilog uses `AXDZ_CHECK`;
+Vivado acts on them only with `synth_design -assert`, which the Arty
+build passes. The Verilog's simulation-only invariant checks are asserts
+between `translate_off` and `translate_on`. `s_axis_tkeep` defaults to all
+ones, so a byte-wide integration may leave it open as with the Verilog;
+with a 32-bit stream an open TKEEP then means every beat is a full word,
+where the Verilog's floats. The proofs below cover 0/1 values only: in
+simulation, unknown (X) inputs can propagate differently in the two
+languages, though reserved-field tests are reductions so that an unknown
+reserved bit gives X in both. The full core is Verilog only.
+
+`tests/vhdl/*.yml` are parity manifests for the
+[translate-hdl](https://github.com/lcapossio/translateHDL) ladder
+(0.8.0 or later, for the `include_dirs` manifest key, which points the
+Verilog side at `build/gen`): with Yosys and GHDL (OSS CAD Suite) in
+`PATH`, run
+
+```
+python <translate-hdl>/scripts/parity.py tests/vhdl/lite_core.yml --strict
+```
+
+and likewise `lite_mem.yml`, `lite_chan.yml`, `lite_tx.yml` and
+`lite_rx.yml`. Each proves the VHDL sequentially equivalent to the
+Verilog with an unbounded induction, per build parameter set: every
+channel, TX and RX build the Lite variants use plus range corners for
+the modules, and six configurations of the whole core. The TX proofs use
+shortened packet lengths (MAX_LEN 1 to 130); MAX_LEN 65535 is not proven
+(see `lite_tx.yml`). The regression does not run these proofs.
+
+The Arty lite bitstream can be built with the VHDL core in place of the
+Verilog one, the rest of the harness unchanged, and run through the same
+board tests (see [Lite core on the board](#lite-core-on-the-board)):
+
+```
+python fpga/arty_a7/build.py --only bit-lite --tier ring --vhdl   # into vivado/arty_a7/lite_ring_vhdl/
+python fpga/arty_a7/hw_test_lite.py --tier ring --vhdl
+```
+
+The ring build at 100 MHz passes all ten tests on the board.
+
 ## On hardware (Arty A7-100T)
 
 Needs Vivado (2025.2 used) in `PATH` and `hw_server` running with the

@@ -1,0 +1,47 @@
+# axidmaZero - parity manifest: rtl/axidmaz_lite_mem.v vs rtl/vhdl/axidmaz_lite_mem.vhd
+# Author: Leonardo Capossio - bard0 design - hello@bard0.com
+# Copyright (c) 2026 Leonardo Capossio
+# SPDX-License-Identifier: Apache-2.0
+#
+# Run with the translate-hdl parity ladder (Yosys + GHDL, OSS CAD Suite):
+#   python <translate-hdl>/scripts/parity.py tests/vhdl/lite_mem.yml --strict
+
+version: 1
+name: axidmaz_lite_mem_parity
+description: Verilog reference axidmaz_lite_mem vs its VHDL-2008 translation
+
+golden:
+  language: verilog
+  top: axidmaz_lite_mem
+  sources: [../../rtl/axidmaz_lite_mem.v]
+
+candidate:
+  language: vhdl
+  std: "08"
+  top: axidmaz_lite_mem
+  sources: [../../rtl/vhdl/axidmaz_pkg.vhd, ../../rtl/vhdl/axidmaz_lite_mem.vhd]
+
+interface:
+  top: axidmaz_lite_mem
+
+formal:
+  enabled: true
+  engine: yosys
+  clock_model: clk2fflogic
+  induct_depth: 20
+  bounded_depth: 0
+  modules:
+    - name: axidmaz_lite_mem
+      param_sets:
+        - {OUTSTANDING: 1}
+        - {OUTSTANDING: 2}
+        - {OUTSTANDING: 4}
+
+synth:
+  enabled: true
+  # Generic Yosys cells, a sanity check and not a proof: GHDL lowers the
+  # indexed queue reads (r_q(to_integer(r_rp))) to wider decode logic.
+  tolerance_pct: 25.0
+  param_sets:
+    - {OUTSTANDING: 1}
+    - {OUTSTANDING: 4}
