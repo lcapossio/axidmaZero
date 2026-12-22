@@ -28,7 +28,8 @@ interface:
   top: axidmaz_lite_chan
 
 # Every channel lite_core builds: TX and RX, ring and direct, RX_DROP on RX,
-# TX_USER on TX, both descriptor strides and both ends of the ring range.
+# TX_USER on TX, both descriptor strides and both ends of the ring range,
+# and ADDR_HI at 33, 40 and 64 address bits in both tiers.
 formal:
   enabled: true
   engine: yosys
@@ -47,6 +48,10 @@ formal:
         - {IS_RX: 1, RING: 1, RING_LOG2: 6, DESC_STRIDE_LOG2: 4, RX_DROP: 1, TX_USER: 0}
         - {IS_RX: 1, RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_DROP: 0, TX_USER: 0}
         - {IS_RX: 1, RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_DROP: 1, TX_USER: 0}
+        - {IS_RX: 0, RING: 1, RING_LOG2: 4, DESC_STRIDE_LOG2: 4, RX_DROP: 0, TX_USER: 1, ADDR_BITS: 40}
+        - {IS_RX: 1, RING: 1, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_DROP: 1, TX_USER: 0, ADDR_BITS: 33}
+        - {IS_RX: 0, RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_DROP: 0, TX_USER: 0, ADDR_BITS: 64}
+        - {IS_RX: 1, RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, RX_DROP: 1, TX_USER: 0, ADDR_BITS: 64}
 
 synth:
   enabled: true
@@ -54,3 +59,4 @@ synth:
   param_sets:
     - {IS_RX: 0, RING: 1, TX_USER: 0}
     - {IS_RX: 1, RING: 0, RX_DROP: 1}
+    - {IS_RX: 0, RING: 1, ADDR_BITS: 64}

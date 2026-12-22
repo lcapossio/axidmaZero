@@ -8,8 +8,9 @@
 -- register and instance names. See the Verilog for the design notes.
 --
 -- The lite personality (docs/abi_lite.md): one TX and one RX channel, one
--- merged AXI4 memory master (32-bit addresses and data), 8- or 32-bit
--- packet streams, one AXI4-Lite CSR slave and one interrupt output.
+-- merged AXI4 memory master (32-bit data; 32-bit addresses, or ADDR_BITS
+-- up to 64 with each channel's ADDR_HI above bit 31), 8- or 32-bit packet
+-- streams, one AXI4-Lite CSR slave and one interrupt output.
 -- CLK_HZ and IMPL_REV, 32- and 16-bit vector parameters in the Verilog,
 -- are integer generics here. Reset is synchronous, active low. The
 -- Verilog's simulation-only check (`ifndef SYNTHESIS) is translated as an
@@ -37,7 +38,8 @@ entity axidmaz_lite_core is
         IMPL_REV         : integer := 0;
         ST_BYTES_LOG2    : integer := 0;
         PACKET_PREFETCH  : integer := 0;
-        TX_USER          : integer := 0
+        TX_USER          : integer := 0;
+        ADDR_BITS        : integer := 32     -- 33..64: per-channel ADDR_HI supplies the bits above 31
     );
     port (
         clk            : in  std_logic;
@@ -74,7 +76,7 @@ entity axidmaz_lite_core is
         s_axis_tlast   : in  std_logic;
         s_axis_tuser   : in  std_logic;
 
-        m_axi_araddr   : out std_logic_vector(31 downto 0);
+        m_axi_araddr   : out std_logic_vector(ADDR_BITS-1 downto 0);
         m_axi_arlen    : out std_logic_vector(7 downto 0);
         m_axi_arsize   : out std_logic_vector(2 downto 0);
         m_axi_arburst  : out std_logic_vector(1 downto 0);
@@ -90,7 +92,7 @@ entity axidmaz_lite_core is
         m_axi_rvalid   : in  std_logic;
         m_axi_rready   : out std_logic;
 
-        m_axi_awaddr   : out std_logic_vector(31 downto 0);
+        m_axi_awaddr   : out std_logic_vector(ADDR_BITS-1 downto 0);
         m_axi_awlen    : out std_logic_vector(7 downto 0);
         m_axi_awsize   : out std_logic_vector(2 downto 0);
         m_axi_awburst  : out std_logic_vector(1 downto 0);
@@ -121,6 +123,7 @@ architecture rtl of axidmaz_lite_core is
     constant RING  : integer := DESCRIPTOR_RING;
     constant SLOTS : integer := sel_int(TX_SLOTS /= 0, TX_SLOTS, sel_int(RING /= 0, 2, 1));
     constant FIFOW : integer := sel_int(RX_FIFO_WORDS /= 0, RX_FIFO_WORDS, 2 * MAX_BURST);
+    constant AHW   : integer := sel_int(ADDR_BITS > 32, ADDR_BITS - 32, 1);
 
     -- v << lsb in 32 bits, as the Verilog [31:0] localparams compute it
     function shl32(v, lsb : natural) return unsigned is
@@ -140,6 +143,7 @@ architecture rtl of axidmaz_lite_core is
     constant P_DD    : natural := sel_int(RING /= 0, 0, 1);
     constant P_SEQ   : natural := AXDZ_LITE_SEQ_BITS;
     constant P_TXU   : natural := TX_USER;
+    constant P_AHI   : natural := sel_int(ADDR_BITS > 32, 1, 0);
     constant LITE_INFO : std_logic_vector(31 downto 0) := std_logic_vector(
         shl32(P_RING,  AXDZ_LITE_LITE_INFO_DESCRIPTOR_RING_LSB) or
         shl32(1,       AXDZ_LITE_LITE_INFO_RX_CUT_THROUGH_LSB) or
@@ -151,21 +155,31 @@ architecture rtl of axidmaz_lite_core is
         shl32(P_SEQ,   AXDZ_LITE_LITE_INFO_SEQ_BITS_LSB) or
         shl32(P_SLOTS, AXDZ_LITE_LITE_INFO_TX_SLOTS_LSB) or
         shl32(P_DD,    AXDZ_LITE_LITE_INFO_DIRECT_DEPTH_LSB) or
-        shl32(P_TXU,   AXDZ_LITE_LITE_INFO_TX_USER_LSB));
+        shl32(P_TXU,   AXDZ_LITE_LITE_INFO_TX_USER_LSB) or
+        shl32(P_AHI,   AXDZ_LITE_LITE_INFO_ADDR_HI_LSB));
     constant LITE_LIMITS : std_logic_vector(31 downto 0) :=
         std_logic_vector(to_unsigned(RX_CAP_MAX mod 65536, 16)) &
         std_logic_vector(to_unsigned(FIFOW mod 256, 8)) &
         std_logic_vector(to_unsigned(MAX_BURST mod 256, 8));
     constant P_ML : std_logic_vector(31 downto 0) := std_logic_vector(to_unsigned(MAX_LEN, 32));
-    constant ABI_MINOR : natural := sel_int(TX_USER /= 0, AXDZ_LITE_ABI_MINOR_TX_USER,
+    -- ADDR_HI builds report their own minor, the features then read from
+    -- LITE_INFO and BUS_INFO; 32-bit builds keep 0.6 / 0.7 / 0.8
+    constant ABI_MINOR : natural := sel_int(ADDR_BITS > 32, AXDZ_LITE_ABI_MINOR_ADDR_HI,
+                                    sel_int(TX_USER /= 0, AXDZ_LITE_ABI_MINOR_TX_USER,
                                     sel_int(ST_BYTES_LOG2 = 2, AXDZ_LITE_ABI_MINOR_STREAM32,
-                                            AXDZ_LITE_ABI_MINOR));
+                                            AXDZ_LITE_ABI_MINOR)));
     constant VERSION : std_logic_vector(31 downto 0) := std_logic_vector(
         shl32(AXDZ_LITE_ABI_MAJOR, AXDZ_LITE_VERSION_ABI_MAJOR_LSB) or
         shl32(ABI_MINOR, AXDZ_LITE_VERSION_ABI_MINOR_LSB) or
         (x"0000" & to_unsigned(IMPL_REV, 16)));
+    -- the address fields reset to 32: masked out, not OR-ed over
+    constant AB_MASK : std_logic_vector(31 downto 0) := std_logic_vector(
+        shl32(2 ** AXDZ_LITE_BUS_INFO_Q_ADDR_BITS_WIDTH - 1, AXDZ_LITE_BUS_INFO_Q_ADDR_BITS_LSB) or
+        shl32(2 ** AXDZ_LITE_BUS_INFO_P_ADDR_BITS_WIDTH - 1, AXDZ_LITE_BUS_INFO_P_ADDR_BITS_LSB));
     constant BUS_INFO : std_logic_vector(31 downto 0) :=
-        AXDZ_LITE_REG_BUS_INFO_RESET_VALUE or
+        (AXDZ_LITE_REG_BUS_INFO_RESET_VALUE and not AB_MASK) or
+        std_logic_vector(shl32(ADDR_BITS, AXDZ_LITE_BUS_INFO_Q_ADDR_BITS_LSB)) or
+        std_logic_vector(shl32(ADDR_BITS, AXDZ_LITE_BUS_INFO_P_ADDR_BITS_LSB)) or
         std_logic_vector(shl32(ST_BYTES_LOG2, AXDZ_LITE_BUS_INFO_ST_BYTES_LOG2_LSB));
     constant CLK_HZ_W : std_logic_vector(31 downto 0) := std_logic_vector(to_unsigned(CLK_HZ, 32));
 
@@ -215,6 +229,7 @@ architecture rtl of axidmaz_lite_core is
 
     signal tx_run, tx_flt_st, tx_ch_rst, tx_d_sub, tx_d_rsv, tx_d_tlu, tx_cfg_drop : std_logic;
     signal tx_base, tx_d_addr : std_logic_vector(31 downto 0);
+    signal tx_ahi, rx_ahi     : std_logic_vector(AHW-1 downto 0);  -- ADDR_HI of each channel
     signal tx_prod, tx_done   : std_logic_vector(15 downto 0);
     signal tx_d_len           : std_logic_vector(16 downto 0);
     signal tx_cpl, tx_cpl_force, tx_flt, tx_quiet, tx_mq, tx_sq : std_logic;
@@ -240,7 +255,8 @@ architecture rtl of axidmaz_lite_core is
     signal r_resp, b_resp : std_logic_vector(1 downto 0);
     signal r_last    : std_logic;
 
-    signal mem_rq_addr, mem_wq_addr, mem_w_data : std_logic_vector(63 downto 0);
+    signal mem_rq_addr, mem_wq_addr : std_logic_vector(2*ADDR_BITS-1 downto 0);
+    signal mem_w_data : std_logic_vector(63 downto 0);
     signal mem_rq_len, mem_wq_len : std_logic_vector(15 downto 0);
     signal mem_w_strb : std_logic_vector(7 downto 0);
 
@@ -262,6 +278,8 @@ begin
         report "RX_DROP must be 0 or 1" severity failure;
     assert not (TX_USER /= 0 and TX_USER /= 1)
         report "TX_USER must be 0 or 1" severity failure;
+    assert not (ADDR_BITS < 32 or ADDR_BITS > AXDZ_LITE_ADDR_BITS_MAX)
+        report "ADDR_BITS must be 32 to 64" severity failure;
     assert not (CLK_HZ < 1000000 or CLK_HZ > 1000000000 or CLK_HZ mod 1000000 /= 0)
         report "CLK_HZ must be a multiple of 1000000, up to 10^9" severity failure;
 
@@ -439,13 +457,15 @@ begin
 
     u_tx_chan : entity work.axidmaz_lite_chan
         generic map (IS_RX => 0, RING => RING, RING_LOG2 => RING_LOG2,
-                     DESC_STRIDE_LOG2 => DESC_STRIDE_LOG2, RX_DROP => 0, TX_USER => TX_USER)
+                     DESC_STRIDE_LOG2 => DESC_STRIDE_LOG2, RX_DROP => 0, TX_USER => TX_USER,
+                     ADDR_BITS => ADDR_BITS)
         port map (
             clk => clk, rst_n => rst_n,
             wr_en => ch_wr(0), wr_addr => ch_wr_addr, wr_data => wr_data, wr_strb => wr_strb,
             cmd_rst => rst_cmd(0),
             rd_addr => ch_rd_addr, rd_data => tx_rd, tick => tick,
-            run => tx_run, flt_st => tx_flt_st, ch_rst => tx_ch_rst, ring_base => tx_base, prod => tx_prod,
+            run => tx_run, flt_st => tx_flt_st, ch_rst => tx_ch_rst, ring_base => tx_base, addr_hi => tx_ahi,
+            prod => tx_prod,
             cfg_drop => tx_cfg_drop, done_seq => tx_done,
             d_sub => tx_d_sub, d_addr => tx_d_addr, d_len => tx_d_len, d_len_rsv => tx_d_rsv,
             d_tlast_tuser => tx_d_tlu,
@@ -459,13 +479,15 @@ begin
 
     u_rx_chan : entity work.axidmaz_lite_chan
         generic map (IS_RX => 1, RING => RING, RING_LOG2 => RING_LOG2,
-                     DESC_STRIDE_LOG2 => DESC_STRIDE_LOG2, RX_DROP => RX_DROP, TX_USER => 0)
+                     DESC_STRIDE_LOG2 => DESC_STRIDE_LOG2, RX_DROP => RX_DROP, TX_USER => 0,
+                     ADDR_BITS => ADDR_BITS)
         port map (
             clk => clk, rst_n => rst_n,
             wr_en => ch_wr(1), wr_addr => ch_wr_addr, wr_data => wr_data, wr_strb => wr_strb,
             cmd_rst => rst_cmd(1),
             rd_addr => ch_rd_addr, rd_data => rx_rd, tick => tick,
-            run => rx_run, flt_st => rx_flt_st, ch_rst => rx_ch_rst, ring_base => rx_base, prod => rx_prod,
+            run => rx_run, flt_st => rx_flt_st, ch_rst => rx_ch_rst, ring_base => rx_base, addr_hi => rx_ahi,
+            prod => rx_prod,
             cfg_drop => rx_cfg_drop, done_seq => rx_done,
             d_sub => rx_d_sub, d_addr => rx_d_addr, d_len => rx_d_len, d_len_rsv => rx_d_rsv,
             d_tlast_tuser => rx_d_tlu,
@@ -522,15 +544,23 @@ begin
             s_axis_tvalid => s_axis_tvalid, s_axis_tready => s_axis_tready, s_axis_tdata => s_axis_tdata,
             s_axis_tkeep => s_axis_tkeep, s_axis_tlast => s_axis_tlast, s_axis_tuser => s_axis_tuser);
 
-    mem_rq_addr <= rx_rq_addr & tx_rq_addr;
+    -- ADDR_HI goes on top of each engine's 32-bit address; the engines and
+    -- their BOUNDS check stay 32-bit, so a buffer never leaves its window
+    g_addr_hi : if ADDR_BITS > 32 generate
+        mem_rq_addr <= rx_ahi & rx_rq_addr & tx_ahi & tx_rq_addr;
+        mem_wq_addr <= rx_ahi & rx_wq_addr & tx_ahi & tx_wq_addr;
+    end generate g_addr_hi;
+    g_addr32 : if ADDR_BITS <= 32 generate
+        mem_rq_addr <= rx_rq_addr & tx_rq_addr;
+        mem_wq_addr <= rx_wq_addr & tx_wq_addr;
+    end generate g_addr32;
     mem_rq_len  <= x"01" & tx_rq_len;
-    mem_wq_addr <= rx_wq_addr & tx_wq_addr;
     mem_wq_len  <= rx_wq_len & x"00";
     mem_w_data  <= rx_w_data & tx_w_data;
     mem_w_strb  <= rx_w_strb & x"F";
 
     u_mem : entity work.axidmaz_lite_mem
-        generic map (OUTSTANDING => OUTSTANDING)
+        generic map (OUTSTANDING => OUTSTANDING, ADDR_BITS => ADDR_BITS)
         port map (
             clk => clk, rst_n => rst_n,
             rq => rq, rq_addr => mem_rq_addr, rq_len => mem_rq_len, rq_ack => rq_ack,
