@@ -7,9 +7,11 @@
 // against the Verilated lite core (axidmaz_lite_core), either tier:
 //   - MMIO is an AXI4-Lite master on s_axil; the delay hook advances the
 //     clock, so the driver's bounded waits are simulated time.
-//   - DMA addresses are synthetic, inside 32 bits but not host pointers
-//     (DMA_BASE), and map to device memory behind an AXI4 slave with
-//     random ready, data and write response delays. A write lands in
+//   - DMA addresses are synthetic, not host pointers (DMA_BASE: inside 32
+//     bits, or above 4 GiB for a core built with ADDR_BITS above 32, whose
+//     channels then work in DMA_BASE's ADDR_HI window), and map to device
+//     memory behind an AXI4 slave with random ready, data and write
+//     response delays. A write lands in
 //     device memory when its response is given.
 //   - The CPU and device views of DMA memory are separate: cache clean
 //     copies 64-byte CPU lines to the device, invalidate copies device
@@ -52,7 +54,14 @@ double sc_time_stamp() { return 0; }
 namespace {
 
 const uintptr_t CSR_BASE = 0x40000000u;        // CPU address of the CSR window
-const uint64_t DMA_BASE = 0x80000000ull;       // device address of cpu_mem[0]
+#ifndef COSIM_DMA_BASE
+#define COSIM_DMA_BASE 0x80000000ull
+#endif
+#ifndef COSIM_ADDR_BITS
+#define COSIM_ADDR_BITS 32u                    // the core's ADDR_BITS
+#endif
+const uint64_t DMA_BASE = COSIM_DMA_BASE;      // device address of cpu_mem[0]
+const uint32_t WINDOW = (uint32_t)(DMA_BASE >> 32);
 const size_t MEM_BYTES = 4u << 20;
 const uint32_t LINE = 64;                      // cache line
 const uint64_t CYCLE_LIMIT = 200000000ull;
@@ -555,8 +564,12 @@ void setup(axdz_lite_chan_t &ch, uint32_t index, uint32_t cfg = 0, void **keep =
         ring = keep && *keep ? *keep : dma_alloc(axdz_lite_ring_bytes(&dev), axdz_lite_ring_bytes(&dev));
         if (keep) *keep = ring;
     }
-    if (ch.dev == nullptr)
+    if (ch.dev == nullptr) {
         CHECK(axdz_lite_chan_init(&ch, &dev, index) == AXDZ_OK, "chan_init %u", index);
+        // direct tier: DMA memory's window (the ring tier takes the ring's)
+        if (!dev.ring)
+            CHECK(axdz_lite_set_window(&ch, WINDOW) == AXDZ_OK, "set_window %u", index);
+    }
     int rc = axdz_lite_configure(&ch, ring, cfg);
     CHECK(rc == AXDZ_OK, "configure channel %u: %d", index, rc);
     rc = axdz_lite_enable(&ch);
@@ -720,7 +733,7 @@ struct RxApp {
         CHECK(!subs.empty(), "RX completion without a submission");
         Sub s = subs.front();
         subs.pop_front();
-        CHECK(c.addr == (uint32_t)cosim_virt_to_dma(s.buf), "RX completion for the wrong buffer");
+        CHECK(c.addr == cosim_virt_to_dma(s.buf), "RX completion for the wrong buffer");
         AXDZ_CACHE_INVALIDATE(s.area, area_bytes);
         bool ab = (c.flags & AXDZ_LITE_DESC_RESULT_ABORTED_MASK) != 0;
         CHECK(c.bytes <= s.cap, "RX %u bytes in a %u-byte buffer", c.bytes, s.cap);
@@ -784,7 +797,7 @@ struct RxApp {
     {
         axdz_lite_cpl_t c;
         while (axdz_lite_reclaim(&ch, &c) == AXDZ_OK) {
-            CHECK(!subs.empty() && c.addr == (uint32_t)cosim_virt_to_dma(subs.front().buf), "RX reclaim order");
+            CHECK(!subs.empty() && c.addr == cosim_virt_to_dma(subs.front().buf), "RX reclaim order");
             subs.pop_front();
         }
         CHECK(subs.empty(), "RX: %zu entries neither completed nor reclaimed", subs.size());
@@ -844,8 +857,12 @@ void test_probe()
     axdz_dev_t full;
     CHECK(axdz_probe(&full, CSR_BASE) == AXDZ_E_ABI, "the full driver must refuse a lite core");
     CHECK(dev.version >> 16
-              == ((AXDZ_LITE_ABI_MAJOR << 8) | (dev.tx_user ? AXDZ_LITE_ABI_MINOR_TX_USER : AXDZ_LITE_ABI_MINOR)),
+              == ((AXDZ_LITE_ABI_MAJOR << 8)
+                  | (dev.addr_bits > 32u ? AXDZ_LITE_ABI_MINOR_ADDR_HI
+                     : dev.tx_user       ? AXDZ_LITE_ABI_MINOR_TX_USER
+                                         : AXDZ_LITE_ABI_MINOR)),
           "VERSION %#x", dev.version);
+    CHECK(dev.addr_bits == COSIM_ADDR_BITS, "ADDR_BITS %u", dev.addr_bits);
     CHECK(dev.caps0 == AXDZ_LITE_CAPS0, "CAPS0 %#x", dev.caps0);
     CHECK(dev.clk_hz == COSIM_CLK_HZ, "CLK_HZ %u", dev.clk_hz);
     std::printf("  %s tier, ring 2^%u x %u B, TX slots %u, MAX_LEN %u, RX cap %u, burst %u, FIFO %u, drop %u\n",
@@ -861,6 +878,51 @@ void test_probe()
               "channel %u STATUS %#x", i, st);
     }
     CHECK(rd(AXDZ_LITE_REG_GLOBAL_STATUS) == AXDZ_LITE_GLOBAL_STATUS_ALL_DISABLED_MASK, "GLOBAL_STATUS");
+    pass();
+}
+
+// The channel's 4 GiB window (ADDR_HI, docs/abi_lite.md section 10): where
+// the driver takes it from, the entries it refuses outside it, and the
+// register it programs, cleared by RESET.
+void test_windows()
+{
+    begin("windows");
+    const uint64_t buf = cosim_virt_to_dma(cpu_mem);
+    const uint64_t other = buf ^ ((uint64_t)1 << 32);     // the same low bits, another window
+    const bool wide = dev.addr_bits > 32u;
+    const uint32_t high = wide && dev.addr_bits < 64u ? 1u << (dev.addr_bits - 32u) : 0u;
+    for (uint32_t i = 0; i < 2; i++) {
+        axdz_lite_chan_t ch;
+        CHECK(axdz_lite_chan_init(&ch, &dev, i) == AXDZ_OK, "chan_init");
+        CHECK(ch.window == 0, "window after chan_init");
+        if (WINDOW != 0)
+            CHECK(axdz_lite_check(&ch, buf, 64) == AXDZ_E_INVAL, "a buffer outside window 0 accepted");
+        CHECK(axdz_lite_check(&ch, other, 64) == (((other >> 32) == 0) ? AXDZ_OK : AXDZ_E_INVAL),
+              "window 0 check of %#llx", (unsigned long long)other);
+        void *ring = nullptr;
+        if (dev.ring) {
+            CHECK(axdz_lite_set_window(&ch, WINDOW) == AXDZ_E_INVAL, "set_window in the ring tier");
+            ring = dma_alloc(axdz_lite_ring_bytes(&dev), axdz_lite_ring_bytes(&dev));
+        } else {
+            CHECK(axdz_lite_set_window(&ch, 1u) == (wide ? AXDZ_OK : AXDZ_E_INVAL), "set_window(1)");
+            if (high)
+                CHECK(axdz_lite_set_window(&ch, high) == AXDZ_E_INVAL, "set_window above ADDR_BITS");
+            CHECK(axdz_lite_set_window(&ch, WINDOW) == AXDZ_OK, "set_window(DMA_BASE's)");
+        }
+        CHECK(creg(ch, AXDZ_LITE_CREG_ADDR_HI) == 0, "ADDR_HI before configure");
+        CHECK(axdz_lite_configure(&ch, ring, 0) == AXDZ_OK, "configure");
+        CHECK(ch.window == WINDOW, "window %#x after configure", ch.window);
+        CHECK(creg(ch, AXDZ_LITE_CREG_ADDR_HI) == WINDOW, "ADDR_HI %#x after configure",
+              creg(ch, AXDZ_LITE_CREG_ADDR_HI));
+        CHECK(axdz_lite_check(&ch, buf, 64) == AXDZ_OK, "a buffer in the window refused");
+        if (wide)
+            CHECK(axdz_lite_check(&ch, other, 64) == AXDZ_E_INVAL, "a buffer outside the window accepted");
+        if (!dev.ring)
+            CHECK(axdz_lite_set_window(&ch, WINDOW) == AXDZ_E_STATE, "set_window while CONFIGURED");
+        CHECK(axdz_lite_reset(&ch, 1000) == AXDZ_OK, "reset");
+        CHECK(creg(ch, AXDZ_LITE_CREG_ADDR_HI) == 0, "ADDR_HI after RESET");
+        CHECK(ch.window == WINDOW, "the driver's window survives RESET");
+    }
     pass();
 }
 
@@ -1679,6 +1741,7 @@ int main(int argc, char **argv)
     Verilated::commandArgs(argc, argv);
     top = new Top;
     test_probe();
+    test_windows();
 #ifdef COSIM_EMAC
     test_emac_loopback();
 #else

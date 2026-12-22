@@ -22,7 +22,10 @@ the emacZero submodule, in MII loopback). Three more run the lite core
 (axidmaz_lite_core, docs/abi_lite.md) with the lite driver and
 tests/cosim/cosim_lite.cpp: "lite" (ring tier), "lite_direct" (direct
 tier, with RX_DROP) and "lite_emac" (ring tier behind emacZero's MAC,
-tests/cosim/cosim_lite_emac_top.v). Three more run the Arty lite hardware
+tests/cosim/cosim_lite_emac_top.v), and two build ADDR_BITS above 32 with
+DMA memory above 4 GiB, in the channels' ADDR_HI window: "lite_a40" (ring
+tier, 40 bits) and "lite_direct_a64" (direct tier, 64 bits). Three more run
+the Arty lite hardware
 test (fpga/arty_a7/host/hwtest_lite.c) against the Verilated harness core
 (fpga/arty_a7/rtl/axidmaz_arty_lite_core.v) before any bitstream:
 "lite_arty" (ring tier), "lite_arty_o4" (ring, four bursts in flight, the
@@ -74,8 +77,8 @@ SOURCES = ["fifo", "queue_csr", "desc_check", "sq_fetch", "tx_sched", "tx_buf", 
 LITE_SOURCES = ["lite_chan", "lite_tx", "lite_rx", "lite_mem", "lite_core"]
 CORE_VARIANTS = {"core": STAGE1, "core_512": dataclasses.replace(STAGE1, mm_bytes_log2=6),
                  "core_jumbo": STAGE2_JUMBO, "core_dre": STAGE2_DRE, "core_spill": STAGE2_SPILL}
-VARIANTS = [*CORE_VARIANTS, "emac", "lite", "lite_o4", "lite_direct", "lite_emac", "lite_arty", "lite_arty_o4",
-            "lite_arty_direct"]
+VARIANTS = [*CORE_VARIANTS, "emac", "lite", "lite_o4", "lite_direct", "lite_a40", "lite_direct_a64", "lite_emac",
+            "lite_arty", "lite_arty_o4", "lite_arty_direct"]
 # the minimal build (32-bit bus and addresses, CAPS0 0): throughput only, not in the regression;
 # lite_o2: the ring tier with two bursts in flight (lite_o4, four, is in the regression); lite_arty_o2: the Arty harness with two
 EXTRA = ["core_minimal", "lite_o2", "lite_arty_o2"]
@@ -88,12 +91,18 @@ def params(profile: BuildParams = STAGE1) -> dict[str, int]:
     return dataclasses.replace(profile, q_addr_bits=40, p_addr_bits=40, clk_hz=CLK_HZ).core_parameters()
 
 
+# lite_aN: ADDR_BITS N, with DMA memory in a window above 4 GiB (bits N-1:32)
+LITE_WIDE = {"lite_a40": (40, 0xA5_8000_0000), "lite_direct_a64": (64, 0xFEDC_BA98_8000_0000)}
+
+
 def lite_params(variant: str) -> dict[str, int]:
-    """A 32-entry ring wraps often; the direct build carries the RX drop facility;
+    """A 32-entry ring wraps often; the direct builds carry the RX drop facility;
     lite_oN has N AXI bursts in flight."""
-    if variant == "lite_direct":
-        return LiteParams(descriptor_ring=0, rx_drop=1, clk_hz=CLK_HZ).rtl_parameters()
-    return LiteParams(ring_log2=5, clk_hz=CLK_HZ, outstanding=lite_outstanding(variant)).rtl_parameters()
+    addr_bits = LITE_WIDE.get(variant, (32, 0))[0]
+    if variant.startswith("lite_direct"):
+        return LiteParams(descriptor_ring=0, rx_drop=1, clk_hz=CLK_HZ, addr_bits=addr_bits).rtl_parameters()
+    return LiteParams(ring_log2=5, clk_hz=CLK_HZ, outstanding=lite_outstanding(variant),
+                      addr_bits=addr_bits).rtl_parameters()
 
 
 def lite_outstanding(variant: str) -> int:
@@ -158,10 +167,13 @@ def build(variant: str, verilator: str, cc: str, cxx: str, inc: Path, env, gold:
         vflags += [f"-I{EMAC / 'rtl'}", f"-GDESCRIPTOR_RING={0 if variant.endswith('direct') else 1}",
                    "-GPHY_RST_CYCLES=200", f"-GCLK_HZ={CLK_HZ}", f"-GOUTSTANDING={lite_outstanding(variant)}"]
         srcs = core_src + [str(s) for s in emac_sources()] + [str(ARTY / "rtl" / "axidmaz_arty_lite_core.v")]
-    elif variant in ("lite", "lite_direct") or variant.startswith("lite_o"):
+    elif variant in ("lite", "lite_direct", *LITE_WIDE) or variant.startswith("lite_o"):
         top = "axidmaz_lite_core"
         vflags += [f"-G{k}={v}" for k, v in lite_params(variant).items()]
         srcs = core_src
+        if variant in LITE_WIDE:
+            bits, base = LITE_WIDE[variant]
+            defs += [f"-DCOSIM_ADDR_BITS={bits}u", f"-DCOSIM_DMA_BASE={base:#x}ull"]
         if gold:
             # the harness sees the lockstep wrapper as Vaxidmaz_lite_core
             top = "axidmaz_lite_lockstep"

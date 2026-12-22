@@ -64,6 +64,8 @@ typedef struct axdz_lite_dev {
     uint32_t  tx_slots;
     uint32_t  rx_drop;       /* CFG.DROP_NORES is built */
     uint32_t  tx_user;       /* TX TUSER is built: AXDZ_LITE_SUBMIT_TLAST_TUSER (ABI 0.8) */
+    uint32_t  addr_bits;     /* AXI address width: 32, or 33..64 with per-channel ADDR_HI
+                              * windows (ABI 0.9) */
     uint32_t  max_burst;     /* beats */
     uint32_t  rx_fifo_words;
     uint32_t  rx_cap_max;    /* RX capacity limit, bytes */
@@ -78,6 +80,8 @@ typedef struct axdz_lite_chan {
     uint32_t  posted;        /* PROD as last written */
     uint32_t  consumed;      /* next sequence whose completion is not consumed */
     uint32_t  done_seen;     /* DONE as last read */
+    uint32_t  window;        /* device address bits 63:32 of every access (ADDR_HI;
+                              * 0 without it): the ring's, or axdz_lite_set_window() */
     /* direct tier: the one outstanding transfer */
     uint32_t  d_cookie;
     uint32_t  d_addr;
@@ -86,7 +90,7 @@ typedef struct axdz_lite_chan {
 typedef struct axdz_lite_cpl {
     uint32_t  seq;           /* sequence of the entry */
     uint32_t  cookie;        /* as submitted */
-    uint32_t  addr;          /* buffer device address as submitted */
+    uint64_t  addr;          /* buffer device address as submitted */
     uint32_t  bytes;         /* TX: sent; RX: written */
     uint32_t  cls;           /* AXDZ_LITE_ERRCLASS_NONE, BAD_FRAME, TRUNCATED or ABORTED */
     uint32_t  flags;         /* AXDZ_LITE_DESC_RESULT_{BAD,TRUNCATED,ABORTED}_MASK */
@@ -125,8 +129,18 @@ int  axdz_lite_chan_init(axdz_lite_chan_t *ch, axdz_lite_dev_t *dev, uint32_t in
 int  axdz_lite_configure(axdz_lite_chan_t *ch, void *ring, uint32_t cfg);
 /* The same with the ring's device address given, for a port whose CPU and
  * device addresses do not map through AXDZ_VIRT_TO_DMA (Linux:
- * dma_alloc_coherent). ring_dma is ignored in the direct tier. */
+ * dma_alloc_coherent). ring_dma is ignored in the direct tier. With
+ * ADDR_HI (dev->addr_bits above 32) the channel works in one 4 GiB window
+ * of device addresses: ring tier, the ring's (bits 63:32 of ring_dma);
+ * direct tier, the one axdz_lite_set_window() chose (0 by default). Without
+ * it the window is 0, the low 4 GiB. */
 int  axdz_lite_configure_dma(axdz_lite_chan_t *ch, void *ring, uint64_t ring_dma, uint32_t cfg);
+/* Direct tier with ADDR_HI: the window (device address bits 63:32) the next
+ * configure applies, in DISABLED with every entry reclaimed. AXDZ_E_INVAL
+ * in the ring tier, or for a window above dev->addr_bits (any window but 0
+ * without ADDR_HI); AXDZ_E_STATE outside DISABLED; AXDZ_E_PENDING while
+ * entries wait for axdz_lite_reclaim(). */
+int  axdz_lite_set_window(axdz_lite_chan_t *ch, uint32_t hi);
 /* CONFIGURED or QUIESCENT -> RUNNING. */
 int  axdz_lite_enable(axdz_lite_chan_t *ch);
 /* STOP, then wait for QUIESCENT. Unadmitted entries stay pending and resume
@@ -162,7 +176,7 @@ uint32_t axdz_lite_space(const axdz_lite_chan_t *ch);
 /* Queue one buffer: TX, len bytes (1..max_len) from buf; RX, a buffer of
  * len bytes capacity (a multiple of 4, 4..rx_cap_max). buf's device address
  * is 4-byte aligned and the buffer, rounded up to whole words, stays inside
- * 32 bits. flags: AXDZ_LITE_SUBMIT_FORCE_IRQ, and on TX with dev->tx_user
+ * the channel's 4 GiB window (the low 4 GiB without ADDR_HI). flags: AXDZ_LITE_SUBMIT_FORCE_IRQ, and on TX with dev->tx_user
  * AXDZ_LITE_SUBMIT_TLAST_TUSER. Accepted in CONFIGURED,
  * RUNNING and QUIESCENT. An entry the core would fault on is refused with
  * AXDZ_E_INVAL instead. Ring tier: written to the ring, posted by
