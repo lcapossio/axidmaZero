@@ -194,6 +194,12 @@ all ten tests, including `tlast_tuser`, pass on the ring tier (routed WNS
 nine; `latency` reports PASS but is ring-only and skips (0.954 ns,
 285 s, 1.00 bytes/clock).
 
+After `ADDR_BITS` was added (2026-12-23, the default 32-bit build, ring
+tier, 100 MHz, seed 1), all ten tests pass with the Verilog core (routed
+WNS 0.663 ns, the same as before, 0.98 bytes/clock) and with the VHDL
+core (1.247 ns). The board cannot test addresses above 4 GiB (128 KiB of
+block RAM); co-simulation variants `lite_a40` and `lite_direct_a64` do.
+
 The 125 and 135 MHz rows and the direct 100 MHz row are single runs
 with the MMCM clocking (2026-11-09); the ring 100 MHz row and the soak
 below predate it (the board clock straight from the oscillator). 135 MHz
