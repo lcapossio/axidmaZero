@@ -1882,8 +1882,10 @@ equivalent of the AMD AXI DMA:
 - No status/control stream and no APP words in descriptors. emacZero
   does not use them.
 - No data realignment (DRE): buffers must be 4-byte aligned.
-- 32-bit addresses and memory data. Both stream widths omit TID and
-  TDEST. TX TUSER is optional (`TX_USER`, one bit on the TLAST beat).
+- 32-bit memory data. Addresses are 32-bit by default; `ADDR_BITS` up to
+  64 adds a per-channel `ADDR_HI` register, so each channel works in one
+  4 GiB window (AMD's 64-bit build carries full addresses in its
+  descriptors). Both stream widths omit TID and TDEST. TX TUSER is optional (`TX_USER`, one bit on the TLAST beat).
 - Lengths up to 65,535 bytes (AMD supports up to 26 bits; emacZero's
   instance uses 16).
 - No multichannel mode, cyclic descriptor mode or keyhole bursts, and

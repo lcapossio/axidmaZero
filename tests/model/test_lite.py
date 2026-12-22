@@ -30,7 +30,7 @@ def test_default_builds_are_legal():
                                 dict(clk_hz=125_500_000), dict(rx_drop=2), dict(st_bytes_log2=1),
                                 dict(packet_prefetch=1), dict(packet_prefetch=2, st_bytes_log2=2, outstanding=4),
                                 dict(packet_prefetch=1, st_bytes_log2=2, outstanding=4, tx_slots=1),
-                                dict(tx_user=2)])
+                                dict(tx_user=2), dict(addr_bits=31), dict(addr_bits=65)])
 def test_illegal_builds(kw):
     assert LiteParams(**kw).problems()
 
@@ -62,6 +62,34 @@ def test_tx_user_build_parameter():
         assert p.lite_info() == base.lite_info() | (1 << 25)
         assert p.version_word() == 0x00080000            # ABI 0.8 for either stream width
     assert "TX_USER" not in RING.rtl_parameters()       # default builds keep their parameter list
+
+
+@pytest.mark.parametrize("bits", [33, 40, 48, 64])
+def test_addr_hi_build_parameter(bits):
+    for base in (RING, DIRECT, LiteParams(st_bytes_log2=2, tx_user=1)):
+        p = LiteParams(**{**base.__dict__, "addr_bits": bits})
+        assert p.problems() == [] and p.rtl_parameters()["ADDR_BITS"] == bits
+        assert p.lite_info() == base.lite_info() | (1 << 26)
+        assert p.version_word() == 0x00090000            # ABI 0.9 whatever else the build has
+        assert p.bus_info() == (base.bus_info() & ~0xFFFF) | bits | (bits << 8)
+    assert "ADDR_BITS" not in RING.rtl_parameters()     # 32-bit builds keep their parameter list
+    assert RING.bus_info() == 0x00022020 and RING.addr_hi_mask == 0
+
+
+def test_addr_hi_register():
+    p = LiteParams(addr_bits=40, ring_log2=4)
+    ch = Channel("TX", p)
+    ch.write_rws("ADDR_HI", 0xFFFF_FF12)                # only bits 7:0 are built at 40 bits
+    assert ch.addr_hi == 0x12 and ch.bus_addr(0x400) == 0x12_0000_0400
+    ch.write_rws("RING_BASE", 0x400)
+    ch.write_cmd(1)
+    ch.write_rws("ADDR_HI", 0x34)                       # RWS: ignored outside DISABLED
+    assert ch.state == "CONFIGURED" and ch.addr_hi == 0x12
+    ch.write_cmd(4)                                     # an accepted RESET clears it
+    assert ch.state == "DISABLED" and ch.addr_hi == 0
+    ch32 = Channel("RX")
+    ch32.write_rws("ADDR_HI", 0xFF)                     # not built at 32 bits
+    assert ch32.addr_hi == 0 and ch32.bus_addr(0x1000) == 0x1000
 
 
 def test_tlast_tuser_validation_and_tuser():

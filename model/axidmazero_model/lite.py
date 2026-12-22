@@ -39,6 +39,7 @@ class LiteParams:
     st_bytes_log2: int = 0
     packet_prefetch: int = 0
     tx_user: int = 0                   # CONTROL.TLAST_TUSER drives TX TUSER[0] on TLAST
+    addr_bits: int = 32                # above 32: each channel's ADDR_HI holds bits addr_bits-1:32
 
     @property
     def slots(self) -> int:
@@ -92,11 +93,20 @@ class LiteParams:
             out.append("PACKET_PREFETCH needs a 32-bit ring build with two TX slots and multiple outstanding bursts")
         if self.tx_user not in (0, 1):
             out.append("TX_USER must be 0 or 1")
+        if not m["addr_bits"] <= self.addr_bits <= m["addr_bits_max"]:
+            out.append(f"ADDR_BITS must be {m['addr_bits']} to {m['addr_bits_max']}")
         return out
+
+    @property
+    def addr_hi_mask(self) -> int:
+        """The ADDR_HI bits built (0 without ADDR_HI)."""
+        return (1 << (self.addr_bits - 32)) - 1
 
     def version_word(self, abi: LiteABI | None = None) -> int:
         abi = abi or load_lite_abi()
-        if self.tx_user:
+        if self.addr_bits > 32:
+            minor = abi.meta["abi_minor_addr_hi"]
+        elif self.tx_user:
             minor = abi.meta["abi_minor_tx_user"]
         elif self.st_bytes_log2 == 2:
             minor = abi.meta["abi_minor_stream32"]
@@ -109,7 +119,9 @@ class LiteParams:
     def bus_info(self, abi: LiteABI | None = None) -> int:
         abi = abi or load_lite_abi()
         reg = abi.mreg("BUS_INFO")
-        return reg.reset | reg.field("ST_BYTES_LOG2").put(self.st_bytes_log2)
+        q, pa = reg.field("Q_ADDR_BITS"), reg.field("P_ADDR_BITS")
+        return ((reg.reset & ~(q.mask | pa.mask)) | q.put(self.addr_bits) | pa.put(self.addr_bits)
+                | reg.field("ST_BYTES_LOG2").put(self.st_bytes_log2))
 
     def lite_info(self, abi: LiteABI | None = None) -> int:
         abi = abi or load_lite_abi()
@@ -118,7 +130,8 @@ class LiteParams:
         vals = {"DESCRIPTOR_RING": ring, "RX_CUT_THROUGH": 1, "COUNT_AGE_IRQ": 1, "RX_DROP": self.rx_drop,
                 "DESC_REV": abi.meta["desc_rev"] if ring else 0, "RING_LOG2": self.ring_log2 if ring else 0,
                 "STRIDE_LOG2": self.stride_log2 if ring else 0, "SEQ_BITS": abi.meta["seq_bits"],
-                "TX_SLOTS": self.slots, "DIRECT_DEPTH": 0 if ring else 1, "TX_USER": self.tx_user}
+                "TX_SLOTS": self.slots, "DIRECT_DEPTH": 0 if ring else 1, "TX_USER": self.tx_user,
+                "ADDR_HI": int(self.addr_bits > 32)}
         return sum(r.field(k).put(v) for k, v in vals.items())
 
     def lite_limits(self, abi: LiteABI | None = None) -> int:
@@ -137,7 +150,8 @@ class LiteParams:
                 | ({"OUTSTANDING": self.outstanding} if self.outstanding != 1 else {})
                 | ({"ST_BYTES_LOG2": self.st_bytes_log2} if self.st_bytes_log2 else {})
                 | ({"PACKET_PREFETCH": self.packet_prefetch} if self.packet_prefetch else {})
-                | ({"TX_USER": self.tx_user} if self.tx_user else {}))
+                | ({"TX_USER": self.tx_user} if self.tx_user else {})
+                | ({"ADDR_BITS": self.addr_bits} if self.addr_bits != 32 else {}))
 
     def ring_span(self) -> int:
         return self.entries << self.stride_log2
@@ -349,6 +363,7 @@ class Channel:
     coal: int = 0x00000001
     error_info: int = 0
     error_seq: int = 0
+    addr_hi: int = 0                    # ADDR_HI: bits above 31 of every access of the channel
     addr: int = 0                       # direct tier: staging ADDR
     snap_addr: int = 0                  # ADDR snapshotted by the accepted LEN
     len_w: int = 0
@@ -405,6 +420,13 @@ class Channel:
             self.ring_base = value & 0xFFFFFFFF
         elif name == "CFG" and self.p.rx_drop and self.kind == "RX":
             self.cfg = value & 1
+        elif name == "ADDR_HI":
+            self.addr_hi = value & self.p.addr_hi_mask
+
+    def bus_addr(self, addr32: int) -> int:
+        """The AXI address of a 32-bit channel address (ring, descriptor,
+        buffer or RESULT): ADDR_HI on top."""
+        return (self.addr_hi << 32) | (addr32 & 0xFFFFFFFF)
 
     def submit_ok(self) -> bool:
         return self.state in ("CONFIGURED", "RUNNING", "QUIESCENT")

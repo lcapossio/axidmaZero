@@ -35,7 +35,8 @@ module axidmaz_lite_chan #(
     parameter integer RING_LOG2 = 8,
     parameter integer DESC_STRIDE_LOG2 = 6,
     parameter integer RX_DROP   = 0,
-    parameter integer TX_USER   = 0        // TX: LEN.TLAST_TUSER is built
+    parameter integer TX_USER   = 0,       // TX: LEN.TLAST_TUSER is built
+    parameter integer ADDR_BITS = 32       // above 32: ADDR_HI holds bits ADDR_BITS-1:32
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -57,6 +58,7 @@ module axidmaz_lite_chan #(
     output wire        flt_st,             // FAULT, or SEQ_ILLEGAL being taken
     output wire        ch_rst,             // accepted RESET (one clock)
     output reg  [31:0] ring_base,
+    output wire [((ADDR_BITS > 32) ? ADDR_BITS - 33 : 0):0] addr_hi,  // ADDR_HI (0 when ADDR_BITS = 32)
     output reg  [15:0] prod,
     output wire        cfg_drop,           // RX: CFG.DROP_NORES, outside DISABLED and FAULT
     output wire [15:0] done_seq,           // DONE
@@ -94,6 +96,7 @@ module axidmaz_lite_chan #(
 `include "axidmaz_check.vh"
 
     generate
+        `AXDZ_CHECK(bad_addr_bits, ADDR_BITS < 32 || ADDR_BITS > AXDZ_LITE_ADDR_BITS_MAX, "ADDR_BITS must be 32 to 64")
         `AXDZ_CHECK(bad_ring, RING != 0 && (RING_LOG2 < AXDZ_LITE_RING_LOG2_MIN || RING_LOG2 > AXDZ_LITE_RING_LOG2_MAX),
                     "RING_LOG2 out of the lite ring range")
     endgenerate
@@ -118,6 +121,7 @@ module axidmaz_lite_chan #(
     endgenerate
 
     reg  [2:0]  state;
+    wire [31:0] ahi_rd;                    // ADDR_HI read value
     reg  [15:0] done;
     assign done_seq = done;
     reg  [4:0]  irq_st, irq_mask;
@@ -403,7 +407,7 @@ module axidmaz_lite_chan #(
             AXDZ_LITE_CREG_DROP_NORES[5:0]: rd_data = HAS_DROP ? drops : 32'd0;
             AXDZ_LITE_CREG_CFG[5:0]:        rd_data = {31'd0, HAS_DROP && cfg_d};
             AXDZ_LITE_CREG_RESULT_BYTES[5:0]: rd_data = (RING == 0) ? {16'd0, r_bytes} : 32'd0;
-            default:                        rd_data = 32'd0;
+            default: rd_data = (rd_addr == AXDZ_LITE_CREG_ADDR_HI[5:0]) ? ahi_rd : 32'd0;  // ADDR_HI: 0 without it
         endcase
     end
 
@@ -429,6 +433,28 @@ module axidmaz_lite_chan #(
         end
     end
 `endif
+
+    // ADDR_HI: RWS in both tiers, so the window cannot move under work the
+    // channel has admitted (DISABLED only; an accepted RESET clears it).
+    // Only bits below ADDR_BITS - 32 are built.
+    generate
+        if (ADDR_BITS > 32) begin : g_addr_hi
+            localparam [31:0] AMASK = (ADDR_BITS == 64) ? 32'hFFFF_FFFF : ((32'd1 << (ADDR_BITS - 32)) - 32'd1);
+            wire        w_ahi = wr_en && wr_addr == AXDZ_LITE_CREG_ADDR_HI[5:0];
+            wire [31:0] bm = {{8{wr_strb[3]}}, {8{wr_strb[2]}}, {8{wr_strb[1]}}, {8{wr_strb[0]}}};
+            reg  [31:0] ahi;
+            always @(posedge clk)
+                if (!rst_n || ch_rst)
+                    ahi <= 32'd0;
+                else if (w_ahi && state == S_DIS)
+                    ahi <= ((ahi & ~bm) | (wr_data & bm)) & AMASK;
+            assign addr_hi = ahi[ADDR_BITS-33:0];
+            assign ahi_rd  = ahi;
+        end else begin : g_no_addr_hi
+            assign addr_hi = 1'b0;
+            assign ahi_rd  = 32'd0;
+        end
+    endgenerate
 
     // LEN.TLAST_TUSER: a register only on a TX channel with TX_USER
     generate

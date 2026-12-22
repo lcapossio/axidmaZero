@@ -4,8 +4,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The lite personality (docs/abi_lite.md): one TX and one RX channel, one
-// merged AXI4 memory master (32-bit addresses and data), 8- or 32-bit
-// packet streams, one AXI4-Lite CSR slave and one interrupt output.
+// merged AXI4 memory master (32-bit data; 32-bit addresses, or ADDR_BITS
+// up to 64 with each channel's ADDR_HI above bit 31), 8- or 32-bit packet
+// streams, one AXI4-Lite CSR slave and one interrupt output.
 //
 //   - CSR: AW and W are accepted independently; once both are in, the
 //     write is applied one clock later (wr_en to the addressed block) and
@@ -40,7 +41,8 @@ module axidmaz_lite_core #(
     parameter [15:0]  IMPL_REV         = 16'd0,
     parameter integer ST_BYTES_LOG2    = 0,
     parameter integer PACKET_PREFETCH  = 0,
-    parameter integer TX_USER          = 0
+    parameter integer TX_USER          = 0,
+    parameter integer ADDR_BITS        = 32    // 33..64: per-channel ADDR_HI supplies the bits above 31
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -76,7 +78,7 @@ module axidmaz_lite_core #(
     input  wire        s_axis_tlast,
     input  wire        s_axis_tuser,
 
-    output wire [31:0] m_axi_araddr,
+    output wire [ADDR_BITS-1:0] m_axi_araddr,
     output wire [7:0]  m_axi_arlen,
     output wire [2:0]  m_axi_arsize,
     output wire [1:0]  m_axi_arburst,
@@ -92,7 +94,7 @@ module axidmaz_lite_core #(
     input  wire        m_axi_rvalid,
     output wire        m_axi_rready,
 
-    output wire [31:0] m_axi_awaddr,
+    output wire [ADDR_BITS-1:0] m_axi_awaddr,
     output wire [7:0]  m_axi_awlen,
     output wire [2:0]  m_axi_awsize,
     output wire [1:0]  m_axi_awburst,
@@ -122,6 +124,7 @@ module axidmaz_lite_core #(
     localparam integer RING  = DESCRIPTOR_RING;
     localparam integer SLOTS = (TX_SLOTS != 0) ? TX_SLOTS : ((RING != 0) ? 2 : 1);
     localparam integer FIFOW = (RX_FIFO_WORDS != 0) ? RX_FIFO_WORDS : 2 * MAX_BURST;
+    localparam integer AHW   = (ADDR_BITS > 32) ? ADDR_BITS - 32 : 1;
 
     generate
         `AXDZ_CHECK(bad_stream, ST_BYTES_LOG2 != 0 && ST_BYTES_LOG2 != 2, "ST_BYTES_LOG2 must be 0 or 2")
@@ -134,6 +137,7 @@ module axidmaz_lite_core #(
                     "DESC_STRIDE_LOG2 must be 4 or 6")
         `AXDZ_CHECK(bad_drop, RX_DROP != 0 && RX_DROP != 1, "RX_DROP must be 0 or 1")
         `AXDZ_CHECK(bad_user, TX_USER != 0 && TX_USER != 1, "TX_USER must be 0 or 1")
+        `AXDZ_CHECK(bad_addr_bits, ADDR_BITS < 32 || ADDR_BITS > AXDZ_LITE_ADDR_BITS_MAX, "ADDR_BITS must be 32 to 64")
         `AXDZ_CHECK(bad_clk, CLK_HZ < 32'd1_000_000 || CLK_HZ > 32'd1_000_000_000 || CLK_HZ % 32'd1_000_000 != 32'd0,
                     "CLK_HZ must be a multiple of 1000000, up to 10^9")
     endgenerate
@@ -150,6 +154,8 @@ module axidmaz_lite_core #(
     localparam [31:0] P_DD    = (RING != 0) ? 0 : 1;
     localparam [31:0] P_SEQ   = AXDZ_LITE_SEQ_BITS;
     localparam [31:0] P_TXU   = TX_USER;
+    localparam [31:0] P_AHI   = (ADDR_BITS > 32) ? 1 : 0;
+    localparam [31:0] P_AB    = ADDR_BITS;
     localparam [31:0] LITE_INFO =
         (P_RING  << AXDZ_LITE_LITE_INFO_DESCRIPTOR_RING_LSB) |
         (32'd1   << AXDZ_LITE_LITE_INFO_RX_CUT_THROUGH_LSB) |
@@ -161,14 +167,27 @@ module axidmaz_lite_core #(
         (P_SEQ   << AXDZ_LITE_LITE_INFO_SEQ_BITS_LSB) |
         (P_SLOTS << AXDZ_LITE_LITE_INFO_TX_SLOTS_LSB) |
         (P_DD    << AXDZ_LITE_LITE_INFO_DIRECT_DEPTH_LSB) |
-        (P_TXU   << AXDZ_LITE_LITE_INFO_TX_USER_LSB);
+        (P_TXU   << AXDZ_LITE_LITE_INFO_TX_USER_LSB) |
+        (P_AHI   << AXDZ_LITE_LITE_INFO_ADDR_HI_LSB);
     localparam [31:0] P_MB  = MAX_BURST;
     localparam [31:0] P_FW  = FIFOW;
     localparam [31:0] P_CAP = RX_CAP_MAX;
     localparam [31:0] LITE_LIMITS = {P_CAP[15:0], P_FW[7:0], P_MB[7:0]};
     localparam [31:0] P_ML  = MAX_LEN;
-    localparam [31:0] ABI_MINOR = TX_USER != 0      ? AXDZ_LITE_ABI_MINOR_TX_USER :
+    // ADDR_HI builds report their own minor, the features then read from
+    // LITE_INFO and BUS_INFO; 32-bit builds keep 0.6 / 0.7 / 0.8
+    localparam [31:0] ABI_MINOR = ADDR_BITS > 32    ? AXDZ_LITE_ABI_MINOR_ADDR_HI :
+                                  TX_USER != 0      ? AXDZ_LITE_ABI_MINOR_TX_USER :
                                   ST_BYTES_LOG2 == 2 ? AXDZ_LITE_ABI_MINOR_STREAM32 : AXDZ_LITE_ABI_MINOR;
+    // the address fields reset to 32: masked out, not OR-ed over
+    localparam [31:0] AB_MASK  = (((32'd1 << AXDZ_LITE_BUS_INFO_Q_ADDR_BITS_WIDTH) - 32'd1)
+                                  << AXDZ_LITE_BUS_INFO_Q_ADDR_BITS_LSB) |
+                                 (((32'd1 << AXDZ_LITE_BUS_INFO_P_ADDR_BITS_WIDTH) - 32'd1)
+                                  << AXDZ_LITE_BUS_INFO_P_ADDR_BITS_LSB);
+    localparam [31:0] BUS_INFO = (AXDZ_LITE_REG_BUS_INFO_RESET_VALUE & ~AB_MASK) |
+                                 (P_AB << AXDZ_LITE_BUS_INFO_Q_ADDR_BITS_LSB) |
+                                 (P_AB << AXDZ_LITE_BUS_INFO_P_ADDR_BITS_LSB) |
+                                 (ST_BYTES_LOG2 << AXDZ_LITE_BUS_INFO_ST_BYTES_LOG2_LSB);
     localparam [31:0] VERSION = (AXDZ_LITE_ABI_MAJOR << AXDZ_LITE_VERSION_ABI_MAJOR_LSB) |
                                 (ABI_MINOR << AXDZ_LITE_VERSION_ABI_MINOR_LSB) | {16'd0, IMPL_REV};
 
@@ -272,8 +291,7 @@ module axidmaz_lite_core #(
                 AXDZ_LITE_REG_VERSION:       rd_mux = VERSION;
                 AXDZ_LITE_REG_CAPS0:         rd_mux = AXDZ_LITE_CAPS0;
                 AXDZ_LITE_REG_QUEUE_INFO:    rd_mux = AXDZ_LITE_REG_QUEUE_INFO_RESET_VALUE;
-                AXDZ_LITE_REG_BUS_INFO:      rd_mux = AXDZ_LITE_REG_BUS_INFO_RESET_VALUE |
-                                               (ST_BYTES_LOG2 << AXDZ_LITE_BUS_INFO_ST_BYTES_LOG2_LSB);
+                AXDZ_LITE_REG_BUS_INFO:      rd_mux = BUS_INFO;
                 AXDZ_LITE_REG_MAX_LEN:       rd_mux = P_ML;
                 AXDZ_LITE_REG_CLK_HZ:        rd_mux = CLK_HZ;
                 AXDZ_LITE_REG_LITE_INFO:     rd_mux = LITE_INFO;
@@ -333,6 +351,7 @@ module axidmaz_lite_core #(
     // ------------------------------------------------------------------
     wire        tx_run, tx_flt_st, tx_ch_rst, tx_d_sub, tx_d_rsv, tx_d_tlu, tx_cfg_drop;
     wire [31:0] tx_base, tx_d_addr;
+    wire [AHW-1:0] tx_ahi, rx_ahi;        // ADDR_HI of each channel
     wire [15:0] tx_prod, tx_done;
     wire [16:0] tx_d_len;
     wire        tx_cpl, tx_cpl_force, tx_flt, tx_quiet, tx_mq, tx_sq;
@@ -351,13 +370,14 @@ module axidmaz_lite_core #(
     wire [1:0]  rx_flt_resp;
 
     axidmaz_lite_chan #(.IS_RX(0), .RING(RING), .RING_LOG2(RING_LOG2),
-                        .DESC_STRIDE_LOG2(DESC_STRIDE_LOG2), .RX_DROP(0), .TX_USER(TX_USER)) u_tx_chan (
+                        .DESC_STRIDE_LOG2(DESC_STRIDE_LOG2), .RX_DROP(0), .TX_USER(TX_USER),
+                        .ADDR_BITS(ADDR_BITS)) u_tx_chan (
         .clk(clk), .rst_n(rst_n),
         .wr_en(ch_wr[0]), .wr_addr({wr_addr[5:2], 2'b00}), .wr_data(wr_data), .wr_strb(wr_strb),
         .cmd_rst(rst_cmd[0]),
         .rd_addr({ar_addr[5:2], 2'b00}), .rd_data(tx_rd), .tick(tick),
-        .run(tx_run), .flt_st(tx_flt_st), .ch_rst(tx_ch_rst), .ring_base(tx_base), .prod(tx_prod),
-        .cfg_drop(tx_cfg_drop), .done_seq(tx_done),
+        .run(tx_run), .flt_st(tx_flt_st), .ch_rst(tx_ch_rst), .ring_base(tx_base), .addr_hi(tx_ahi),
+        .prod(tx_prod), .cfg_drop(tx_cfg_drop), .done_seq(tx_done),
         .d_sub(tx_d_sub), .d_addr(tx_d_addr), .d_len(tx_d_len), .d_len_rsv(tx_d_rsv), .d_tlast_tuser(tx_d_tlu),
         .cpl(tx_cpl), .cpl_force(tx_cpl_force), .cpl_bytes(tx_cpl_bytes),
         .cpl_bad(1'b0), .cpl_trunc(1'b0), .cpl_abort(1'b0),
@@ -368,13 +388,14 @@ module axidmaz_lite_core #(
     );
 
     axidmaz_lite_chan #(.IS_RX(1), .RING(RING), .RING_LOG2(RING_LOG2),
-                        .DESC_STRIDE_LOG2(DESC_STRIDE_LOG2), .RX_DROP(RX_DROP), .TX_USER(0)) u_rx_chan (
+                        .DESC_STRIDE_LOG2(DESC_STRIDE_LOG2), .RX_DROP(RX_DROP), .TX_USER(0),
+                        .ADDR_BITS(ADDR_BITS)) u_rx_chan (
         .clk(clk), .rst_n(rst_n),
         .wr_en(ch_wr[1]), .wr_addr({wr_addr[5:2], 2'b00}), .wr_data(wr_data), .wr_strb(wr_strb),
         .cmd_rst(rst_cmd[1]),
         .rd_addr({ar_addr[5:2], 2'b00}), .rd_data(rx_rd), .tick(tick),
-        .run(rx_run), .flt_st(rx_flt_st), .ch_rst(rx_ch_rst), .ring_base(rx_base), .prod(rx_prod),
-        .cfg_drop(rx_cfg_drop), .done_seq(rx_done),
+        .run(rx_run), .flt_st(rx_flt_st), .ch_rst(rx_ch_rst), .ring_base(rx_base), .addr_hi(rx_ahi),
+        .prod(rx_prod), .cfg_drop(rx_cfg_drop), .done_seq(rx_done),
         .d_sub(rx_d_sub), .d_addr(rx_d_addr), .d_len(rx_d_len), .d_len_rsv(rx_d_rsv), .d_tlast_tuser(rx_d_tlu),
         .cpl(rx_cpl), .cpl_force(rx_cpl_force), .cpl_bytes(rx_cpl_bytes),
         .cpl_bad(rx_cpl_bad), .cpl_trunc(rx_cpl_trunc), .cpl_abort(rx_cpl_abort),
@@ -435,11 +456,24 @@ module axidmaz_lite_core #(
         .s_axis_tkeep(s_axis_tkeep), .s_axis_tlast(s_axis_tlast), .s_axis_tuser(s_axis_tuser)
     );
 
-    axidmaz_lite_mem #(.OUTSTANDING(OUTSTANDING)) u_mem (
+    // ADDR_HI goes on top of each engine's 32-bit address; the engines and
+    // their BOUNDS check stay 32-bit, so a buffer never leaves its window
+    wire [2*ADDR_BITS-1:0] rq_addr_w, wq_addr_w;
+    generate
+        if (ADDR_BITS > 32) begin : g_addr_hi
+            assign rq_addr_w = {rx_ahi, rx_rq_addr, tx_ahi, tx_rq_addr};
+            assign wq_addr_w = {rx_ahi, rx_wq_addr, tx_ahi, tx_wq_addr};
+        end else begin : g_addr32
+            assign rq_addr_w = {rx_rq_addr, tx_rq_addr};
+            assign wq_addr_w = {rx_wq_addr, tx_wq_addr};
+        end
+    endgenerate
+
+    axidmaz_lite_mem #(.OUTSTANDING(OUTSTANDING), .ADDR_BITS(ADDR_BITS)) u_mem (
         .clk(clk), .rst_n(rst_n),
-        .rq(rq), .rq_addr({rx_rq_addr, tx_rq_addr}), .rq_len({8'd1, tx_rq_len}), .rq_ack(rq_ack),
+        .rq(rq), .rq_addr(rq_addr_w), .rq_len({8'd1, tx_rq_len}), .rq_ack(rq_ack),
         .r_beat(r_beat), .r_data(r_data), .r_resp(r_resp), .r_last(r_last),
-        .wq(wq), .wq_addr({rx_wq_addr, tx_wq_addr}), .wq_len({rx_wq_len, 8'd0}), .wq_ack(wq_ack),
+        .wq(wq), .wq_addr(wq_addr_w), .wq_len({rx_wq_len, 8'd0}), .wq_ack(wq_ack),
         .w_valid(w_valid), .w_data({rx_w_data, tx_w_data}), .w_strb({rx_w_strb, 4'hF}), .w_last(w_last),
         .w_ready(w_ready), .b_done(b_done), .b_resp(b_resp),
         .m_axi_araddr(m_axi_araddr), .m_axi_arlen(m_axi_arlen), .m_axi_arsize(m_axi_arsize),
@@ -455,7 +489,7 @@ module axidmaz_lite_core #(
         .m_axi_bresp(m_axi_bresp), .m_axi_bvalid(m_axi_bvalid), .m_axi_bready(m_axi_bready)
     );
 
-    wire unused_ok = &{1'b0, ar_addr[1:0], wr_addr[1:0], tx_cfg_drop, rx_d_tlu};
+    wire unused_ok = &{1'b0, ar_addr[1:0], wr_addr[1:0], tx_cfg_drop, rx_d_tlu, tx_ahi, rx_ahi};
 
 `ifndef SYNTHESIS
     // wr_addr / wr_data / wr_strb serve both capture and commit: no new
