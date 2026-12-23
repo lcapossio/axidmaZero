@@ -20,7 +20,10 @@ Both drivers probe every Lite ABI from 0.6 to 0.9. On a core built with
 `ADDR_BITS` above 32 (ABI 0.9, per-channel `ADDR_HI` windows), they use
 window 0, the low 4 GiB, which their buffers come from. Only the
 bare-metal API selects another window (`axdz_lite_set_window()`, or a
-ring above 4 GiB).
+ring above 4 GiB). Linux keeps rings and buffers there with a 32-bit
+DMA mask. Zephyr refuses to start with a ring outside the low 4 GiB,
+and refuses a block address that does not fit a pointer
+(`CONFIG_DMA_64BIT` on a 32-bit CPU) instead of truncating it.
 
 The lite C driver and the headers it includes are dual-licensed
 `GPL-2.0-only OR Apache-2.0`, as are the Linux provider files. The Zephyr

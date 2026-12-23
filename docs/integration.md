@@ -31,10 +31,10 @@ Lite's RX `s_axis_tuser[0]` marks a bad packet: high on any beat, it sets
 `BAD` in that packet's result. With `TX_USER=1`, Lite also drives
 `m_axis_tuser`. It goes high only on the TLAST beat of a packet that
 software submitted with `TLAST_TUSER` (`AXDZ_LITE_SUBMIT_TLAST_TUSER` in
-the C driver). The build reports ABI 0.8, and `LITE_INFO.TX_USER` is
-set. What the bit means is up to the peer: packet peers usually take it
-as an error end (a SpaceWire EEP, an Ethernet frame sent with a bad
-FCS). Leave `TX_USER=0` and `m_axis_tuser` unconnected when the peer
+the C driver). The build reports ABI 0.8 (0.9 with `ADDR_BITS` above
+32), and `LITE_INFO.TX_USER` is set. What the bit means is up to the
+peer: packet peers usually take it as an error end (a SpaceWire EEP, an
+Ethernet frame sent with a bad FCS). Leave `TX_USER=0` and `m_axis_tuser` unconnected when the peer
 has no use for it. The default build is unchanged and costs nothing.
 
 For a SpaceWire codec such as an `spw_axi_top` that ends a packet with

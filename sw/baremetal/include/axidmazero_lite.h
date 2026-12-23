@@ -63,7 +63,7 @@ typedef struct axdz_lite_dev {
     uint32_t  stride_log2;   /* ring tier: descriptor slot bytes, log2 */
     uint32_t  tx_slots;
     uint32_t  rx_drop;       /* CFG.DROP_NORES is built */
-    uint32_t  tx_user;       /* TX TUSER is built: AXDZ_LITE_SUBMIT_TLAST_TUSER (ABI 0.8) */
+    uint32_t  tx_user;       /* TX TUSER is built: AXDZ_LITE_SUBMIT_TLAST_TUSER (ABI 0.8 or 0.9) */
     uint32_t  addr_bits;     /* AXI address width: 32, or 33..64 with per-channel ADDR_HI
                               * windows (ABI 0.9) */
     uint32_t  max_burst;     /* beats */
@@ -109,8 +109,8 @@ typedef struct axdz_lite_error {
 /* --- device ------------------------------------------------------------- */
 /* AXDZ_PERSONALITY_FULL or _LITE, or AXDZ_E_ID if the ID is not "AXDZ". */
 int  axdz_lite_detect(uintptr_t base);
-/* Check ID, VERSION (Lite ABI 0.6, 0.7, or 0.8 with TX_USER), and CAPS0.LITE, then
- * read the build. */
+/* Check ID, VERSION (Lite ABI 0.6, 0.7, 0.8 with TX_USER, or 0.9 with ADDR_BITS
+ * above 32), and CAPS0.LITE, then read the build. */
 int  axdz_lite_probe(axdz_lite_dev_t *dev, uintptr_t base);
 /* Ring bytes the ring tier needs per channel: 2^ring_log2 * 2^stride_log2,
  * also the alignment of the ring's device address. 0 in the direct tier. */

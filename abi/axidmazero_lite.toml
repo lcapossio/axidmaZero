@@ -160,7 +160,7 @@ name = "BUS_INFO"
 offset = 0x014
 access = "RO"
 reset = 0x00022020
-desc = "address and data widths (full field positions)"
+desc = "address and data widths (full field positions); the reset value is the default build's (32-bit addresses, 8-bit streams), and each field follows the build"
 fields = [
   { name = "Q_ADDR_BITS",   lsb = 0,  width = 8, desc = "AXI address width, 32 to 64 (build parameter ADDR_BITS)" },
   { name = "P_ADDR_BITS",   lsb = 8,  width = 8, desc = "the same as Q_ADDR_BITS" },
@@ -439,7 +439,7 @@ tier = "both"
 access = "RWS"
 reset = 0
 needs = "ADDR_HI"
-desc = "address bits ADDR_BITS-1:32 of every AXI access of the channel (ring, descriptors, buffers, RESULT); bits at and above ADDR_BITS - 32 read 0 and ignore writes"
+desc = "address bits ADDR_BITS-1:32 of every AXI access of the channel (ring, descriptors, buffers, RESULT); bits at and above ADDR_BITS - 32 read 0 and ignore writes; 0 after rst_n or an accepted RESET, kept by a RESET refused in DISABLED, so a driver taking over a channel writes it"
 
 [[chan.reg]]
 name = "RESULT_BYTES"

@@ -139,20 +139,22 @@ static int axdz_z_prepare(uint32_t channel, void *buf, size_t len)
 }
 
 /* an entry the channel would take, and its posted length; touches nothing */
-static int axdz_z_check(struct axdz_z_chan *c, uint32_t channel, uintptr_t addr, size_t size,
+static int axdz_z_check(struct axdz_z_chan *c, uint32_t channel, uint64_t addr, size_t size,
 			uint32_t *len_out)
 {
 	uint32_t len;
 
-	/* as axdz_lite_submit(), which also refuses a null buffer */
-	if (addr == 0 || size == 0 || size > UINT32_MAX) {
+	/* as axdz_lite_submit(), which also refuses a null buffer; an address
+	 * no pointer holds (CONFIG_DMA_64BIT on a 32-bit CPU) is refused, not
+	 * truncated into the low 4 GiB */
+	if (addr == 0 || (uint64_t)(uintptr_t)addr != addr || size == 0 || size > UINT32_MAX) {
 		return -EINVAL;
 	}
 	len = (uint32_t)size;
 	if (channel == AXDZ_LITE_CHAN_RX) {
 		len &= ~3u;             /* RX capacity: whole words */
 	}
-	if (axdz_lite_check(&c->ch, AXDZ_VIRT_TO_DMA((void *)addr), len) != AXDZ_OK) {
+	if (axdz_lite_check(&c->ch, AXDZ_VIRT_TO_DMA((void *)(uintptr_t)addr), len) != AXDZ_OK) {
 		LOG_ERR("channel %u: unsupported buffer %#lx, %u bytes", channel,
 			(unsigned long)addr, len);
 		return -EINVAL;
@@ -183,7 +185,7 @@ static uint32_t axdz_z_chan_cfg(const axdz_lite_dev_t *dev, uint32_t channel)
 }
 
 /* queue one entry; cookie AXDZ_Z_COOKIE_*; called with the lock held */
-static int axdz_z_submit(struct axdz_z_chan *c, uint32_t channel, uintptr_t addr, size_t size,
+static int axdz_z_submit(struct axdz_z_chan *c, uint32_t channel, uint64_t addr, size_t size,
 			 uint32_t cookie)
 {
 	uint32_t len;
@@ -191,17 +193,17 @@ static int axdz_z_submit(struct axdz_z_chan *c, uint32_t channel, uintptr_t addr
 
 	ret = axdz_z_check(c, channel, addr, size, &len);
 	if (ret == 0) {
-		ret = axdz_z_prepare(channel, (void *)addr, len);
+		ret = axdz_z_prepare(channel, (void *)(uintptr_t)addr, len);
 	}
 	if (ret != 0) {
 		return ret;
 	}
-	return axdz_z_errno(axdz_lite_submit(&c->ch, (void *)addr, len, 0u, cookie));
+	return axdz_z_errno(axdz_lite_submit(&c->ch, (void *)(uintptr_t)addr, len, 0u, cookie));
 }
 
-static uintptr_t axdz_z_block_addr(uint32_t channel, const struct dma_block_config *b)
+static uint64_t axdz_z_block_addr(uint32_t channel, const struct dma_block_config *b)
 {
-	return (uintptr_t)(channel == AXDZ_LITE_CHAN_TX ? b->source_address : b->dest_address);
+	return channel == AXDZ_LITE_CHAN_TX ? b->source_address : b->dest_address;
 }
 
 static int axdz_z_validate(uint32_t channel, const struct dma_config *cfg)
@@ -387,7 +389,7 @@ static int axdz_z_reload(const struct device *dev, uint32_t channel, uint32_t sr
 	} else {
 		/* a reload is a one-block list: always called back */
 		ret = axdz_z_submit(&data->chan[channel], channel,
-				    (uintptr_t)(channel == AXDZ_LITE_CHAN_TX ? src : dst), size,
+				    (uint64_t)(channel == AXDZ_LITE_CHAN_TX ? src : dst), size,
 				    AXDZ_Z_COOKIE_NOTIFY | AXDZ_Z_COOKIE_LAST);
 	}
 	k_spin_unlock(&data->lock, key);
@@ -617,6 +619,17 @@ static int axdz_z_init(const struct device *dev)
 		LOG_ERR("rings need %u bytes, DMA_AXIDMAZERO_LITE_RING_BYTES is %u",
 			axdz_lite_ring_bytes(&data->dev), AXDZ_Z_RING_BYTES);
 		return -ENOMEM;
+	}
+	/* the ring tier takes a channel's window from its ring: keep both in
+	 * window 0 with the buffers (a 64-bit target may place RAM higher) */
+	for (uint32_t i = 0; data->dev.ring && i < AXDZ_Z_NUM_CHANNELS; i++) {
+		uint64_t r = AXDZ_VIRT_TO_DMA(cfg->rings[i]);
+
+		if (r > (uint64_t)UINT32_MAX - (AXDZ_Z_RING_BYTES - 1u)) {
+			LOG_ERR("channel %u ring at %#llx: not in the low 4 GiB", i,
+				(unsigned long long)r);
+			return -EINVAL;
+		}
 	}
 #ifdef CONFIG_DMA_AXIDMAZERO_LITE_MANUAL_CACHE_COHERENCY
 	/* cleaning one slot must not write back a neighbour the core owns */

@@ -5,7 +5,7 @@ Copyright (c) 2026 Leonardo Capossio
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# axidmaZero Lite ABI (0.6, 0.7 and 0.8)
+# axidmaZero Lite ABI (0.6 to 0.9)
 
 The lite personality is a separate, small core (`rtl/axidmaz_lite_core.v`)
 for builds that need to come close to the AMD AXI DMA in size. It is not
@@ -234,7 +234,7 @@ register contracts the lite core does not offer):
 | | `[15:8]` NUM_VECTORS | | | | 1 interrupt output |
 | | `[23:16]` MAX_GATHER | | | | 1: one buffer per packet |
 | | `[31:24]` NUM_WINDOWS | | | | 0 |
-| `0x014` | BUS_INFO | both | RO | 0x00022020 | address and data widths (full field positions) |
+| `0x014` | BUS_INFO | both | RO | 0x00022020 | address and data widths (full field positions); the reset value is the default build's (32-bit addresses, 8-bit streams), and each field follows the build |
 | | `[7:0]` Q_ADDR_BITS | | | | AXI address width, 32 to 64 (build parameter ADDR_BITS) |
 | | `[15:8]` P_ADDR_BITS | | | | the same as Q_ADDR_BITS |
 | | `[23:16]` MM_BYTES_LOG2 | | | | 2: 32-bit memory-mapped data |
@@ -326,7 +326,7 @@ Channel `c` (`chan`: TX = 0, RX = 1) at `chan_base + c * chan_stride`.
 | `0x02C` | DROP_NORES | both | RO | 0x00000000 | RX: packets dropped whole for want of a submission (saturating); TX reads 0; cleared by an accepted RESET; reads 0 and ignores writes without LITE_INFO.RX_DROP |
 | `0x030` | CFG | both | RWS | 0x00000000 | channel configuration; reads 0 and ignores writes without LITE_INFO.RX_DROP |
 | | `[0]` DROP_NORES | | | | RX: drop whole packets that find no submission (else backpressure); TX: reads 0 |
-| `0x038` | ADDR_HI | both | RWS | 0x00000000 | address bits ADDR_BITS-1:32 of every AXI access of the channel (ring, descriptors, buffers, RESULT); bits at and above ADDR_BITS - 32 read 0 and ignore writes; reads 0 and ignores writes without LITE_INFO.ADDR_HI |
+| `0x038` | ADDR_HI | both | RWS | 0x00000000 | address bits ADDR_BITS-1:32 of every AXI access of the channel (ring, descriptors, buffers, RESULT); bits at and above ADDR_BITS - 32 read 0 and ignore writes; 0 after rst_n or an accepted RESET, kept by a RESET refused in DISABLED, so a driver taking over a channel writes it; reads 0 and ignores writes without LITE_INFO.ADDR_HI |
 | `0x034` | RESULT_BYTES | direct | RO | 0x00000000 | bytes of the completed transfer (TX: sent; RX: written) |
 | | `[15:0]` BYTES | | | | bytes |
 <!-- END GENERATED: lite_chan_regs -->
@@ -473,8 +473,11 @@ therefore lie in one 4 GiB window, which software picks by writing
 the window cannot move under admitted work; an accepted `RESET` clears
 it to 0). TX and RX can use different windows. `BOUNDS` applies within
 the window: no access crosses into the next one. Bits at and above
-`ADDR_BITS - 32` read 0 and ignore writes. A driver that never writes
-`ADDR_HI` gets window 0, the 32-bit behaviour.
+`ADDR_BITS - 32` read 0 and ignore writes. `ADDR_HI` is 0 after `rst_n`
+and after an accepted `RESET`; a `RESET` refused in `DISABLED` leaves it
+alone, so a value an earlier owner wrote there stays. A driver that takes
+over a channel writes `ADDR_HI` before `CONFIGURE`, 0 included, as the C
+driver does on every configure.
 
 Software submits after preparing buffers and descriptors for the device
 (on non-coherent systems: clean TX buffers and descriptors, invalidate
@@ -536,7 +539,8 @@ Do not clear `COMPLETE` after arming.
   Ethernet padding or FCS (emacZero does).
 - A descriptor is validated before any payload read; an invalid one
   faults the channel and is not admitted.
-- `TX_USER` builds (`LITE_INFO.TX_USER = 1`, ABI 0.8) have a TX
+- `TX_USER` builds (`LITE_INFO.TX_USER = 1`; ABI 0.8, or 0.9 with
+  `ADDR_BITS` above 32) have a TX
   `TUSER[0]` output. It is high only on the TLAST beat of a packet whose
   `CONTROL` (ring) or `LEN` (direct) has `TLAST_TUSER` set, and low on every
   other beat. The core gives it no meaning: that is the stream peer's.
@@ -668,7 +672,7 @@ never takes the rest of an offered TX packet, needs a system reset.
 | `RX_DROP` | 0 | 0, 1 | `CFG.DROP_NORES` and `DROP_NORES` |
 | `OUTSTANDING` | 1 | 1, 2, 4 | AXI read bursts and write bursts in flight on the merged master. Above 1 the engines overlap memory round trips (next payload burst before the previous completes; ring tier: TX descriptor fetched during the previous payload read, RESULT writes awaiting their responses, the next RX packet admitted while the previous one's writes complete). Ordering and completion rules are unchanged (sections 8, 10, 13). Not visible to software |
 | `ST_BYTES_LOG2` | 0 | 0, 2 | 8-bit or 32-bit AXI4-Stream in both directions |
-| `TX_USER` | 0 | 0, 1 | TX `TUSER[0]` output driven by `CONTROL.TLAST_TUSER` on the TLAST beat (section 11); reports ABI 0.8. 1: within a few LUTs and FFs of the same build without it (one control bit per TX packet slot). 0: post-synthesis cell counts identical to the core before `TX_USER` |
+| `TX_USER` | 0 | 0, 1 | TX `TUSER[0]` output driven by `CONTROL.TLAST_TUSER` on the TLAST beat (section 11); reports ABI 0.8 (0.9 with `ADDR_BITS` above 32). 1: within a few LUTs and FFs of the same build without it (one control bit per TX packet slot). 0: post-synthesis cell counts identical to the core before `TX_USER` |
 | `ADDR_BITS` | 32 | 32..64 | AXI address width. Above 32, each channel's `ADDR_HI` (section 10) supplies bits `ADDR_BITS-1:32` of all its accesses, and the build reports ABI 0.9 and `LITE_INFO.ADDR_HI`. Above 32: up to 2 × (`ADDR_BITS` − 32) FFs (one `ADDR_HI` per channel) and, at 64 bits, 84 LUTs (direct tier) or 103 (ring tier) more, Fmax unchanged within placement noise (Arty A7-100T out of context, 2026-12-22). 32: post-route LUT, FF and timing identical to the core before `ADDR_BITS` |
 | `PACKET_PREFETCH` | 0 | 0, 1 | Packs TX data in the existing packet RAM and stages up to eight RX descriptors. Requires 32-bit streams, the ring tier, two TX slots, and `OUTSTANDING` greater than one. |
 | `CLK_HZ` | 125000000 | a multiple of 1000000, up to 10^9 | |

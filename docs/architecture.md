@@ -12,7 +12,8 @@ memory bus, optional data realignment, `NONHALT`, address windows, split
 masters, and a jumbo frame profile with four AXI bursts in flight per
 direction. Lite uses ABI 0.6 for 8-bit streams and ABI 0.7 for 32-bit
 streams; a build with the optional TX TUSER output (`TX_USER`) reports
-ABI 0.8 at either width. The bare-metal, Zephyr and Linux drivers share the Lite probe.
+ABI 0.8 at either width, and any build with `ADDR_BITS` above 32 reports
+ABI 0.9. The bare-metal, Zephyr and Linux drivers share the Lite probe.
 Sections 15 and 16 track implementation status. The
 [performance guide](performance.md) dates and labels the measured results.
 
