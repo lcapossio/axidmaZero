@@ -626,8 +626,8 @@ static int axdz_z_init(const struct device *dev)
 		uint64_t r = AXDZ_VIRT_TO_DMA(cfg->rings[i]);
 
 		if (r > (uint64_t)UINT32_MAX - (AXDZ_Z_RING_BYTES - 1u)) {
-			LOG_ERR("channel %u ring at %#llx: not in the low 4 GiB", i,
-				(unsigned long long)r);
+			LOG_ERR("channel %u ring at 0x%08x%08x: not in the low 4 GiB", i,
+				(uint32_t)(r >> 32), (uint32_t)r);
 			return -EINVAL;
 		}
 	}

@@ -327,6 +327,16 @@ static void emz_dma_rx_callback(const struct device *dma, void *user_data, uint3
 }
 
 /*
+ * The DMA API carries 32-bit addresses without CONFIG_DMA_64BIT: refuse a
+ * buffer it would truncate (a 64-bit CPU with RAM above 4 GiB) rather than
+ * point the DMA at the low 4 GiB.
+ */
+static bool emz_dma_addr_ok(const void *p)
+{
+	return IS_ENABLED(CONFIG_DMA_64BIT) || (uint64_t)(uintptr_t)p <= UINT32_MAX;
+}
+
+/*
  * Queue one RX buffer on S2MM. The engine sees it at the next dma_start().
  * The first post after init or recovery configures the channel, which resets
  * the DMA core and may sleep.
@@ -337,6 +347,9 @@ static int emz_rx_post(const struct device *dev, struct emz_rx_buf *rx)
 	struct emz_data *data = dev->data;
 	int ret;
 
+	if (!emz_dma_addr_ok(rx->data)) {
+		return -EINVAL;
+	}
 	if (!data->rx_dma_configured) {
 		struct dma_block_config block = {
 			.dest_address = (uintptr_t)rx->data,
@@ -714,6 +727,9 @@ static int emz_tx_post(const struct device *dev, const uint8_t *buf, size_t len)
 	struct emz_data *data = dev->data;
 	int ret;
 
+	if (!emz_dma_addr_ok(buf)) {
+		return -EINVAL;
+	}
 	if (!data->tx_dma_configured) {
 		struct dma_block_config block = {
 			.source_address = (uintptr_t)buf,

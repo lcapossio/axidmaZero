@@ -22,7 +22,7 @@ For configuration-specific results, see [resource usage and performance](perform
 **Status (2026-11-29).** Two cores, with separate datapaths and shared
 tooling:
 
-- **Lite core** ([ABI 0.6, 0.7 and 0.8](abi_lite.md)): one TX and one RX
+- **Lite core** ([ABI 0.6 to 0.9](abi_lite.md)): one TX and one RX
   channel with 8-bit or 32-bit AXI4-Stream. The 8-bit configuration
   replaces the AMD AXI DMA in front of emacZero at
   about three quarters of its LUTs and a third of its flip-flops. It
@@ -103,10 +103,10 @@ Planned for v1. Each item is marked with the stage it lands in.
 | Path | Contents |
 |---|---|
 | `abi/axidmazero_abi.toml` | Single source of truth for registers, descriptors and codes |
-| `abi/axidmazero_lite.toml` | Lite personality ABI (0.6 to 0.8): registers, ring descriptor, codes |
+| `abi/axidmazero_lite.toml` | Lite personality ABI (0.6 to 0.9): registers, ring descriptor, codes |
 | `abi/axidmazero_mover.toml` | Internal mover contract: command, result and beat layouts |
 | `docs/abi.md` | Normative ABI semantics plus generated tables |
-| `docs/abi_lite.md` | Lite personality ABI semantics (0.6 to 0.8) plus generated tables |
+| `docs/abi_lite.md` | Lite personality ABI semantics (0.6 to 0.9) plus generated tables |
 | `docs/movers.md` | Internal frontend/mover contract (not software-visible) |
 | `docs/architecture.md` | Architecture, decisions and staging plan |
 | `model/axidmazero_model/` | Python reference model (ring arithmetic, descriptor validation, queue FSM, reclamation ledger, publication-order checker, RX input admission, mover contract, TX completion) |
