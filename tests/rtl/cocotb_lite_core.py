@@ -188,14 +188,18 @@ class AddrTap:
         self.sig, self.window, self.name = sig, window, name
         self.seen = {TX: 0, RX: 0}
 
-    @property
-    def value(self):
-        v = int(self.sig.value)
+    def check(self, v):
+        """v, a whole address, carries its channel's window; returns the channel."""
         lo, hi = v & M32, v >> 32
         c = RX if lo >= RX_LOW else TX
         assert hi == self.window[c], f"{self.name} {v:#x}: window {hi:#x}, expected {self.window[c]:#x}"
-        self.seen[c] += 1
-        return lo
+        return c
+
+    @property
+    def value(self):
+        v = int(self.sig.value)
+        self.seen[self.check(v)] += 1
+        return v & M32
 
 
 class DutView:
@@ -236,16 +240,35 @@ class Bench:
         cocotb.start_soon(self.xcheck())
 
     async def xcheck(self):
+        """Every clock: no X on the handshakes, and each AXI address carries
+        its channel's window on every cycle VALID is high (not only at the
+        handshake the slave samples) and holds, whole, until READY."""
         d = self.dut
         xs = ("m_axi_arvalid", "m_axi_awvalid", "m_axi_wvalid", "m_axis_tvalid", "s_axis_tready", "irq",
               "s_axil_bvalid", "s_axil_rvalid")
+        addr = (("m_axi_arvalid", "m_axi_arready", "m_axi_araddr"),
+                ("m_axi_awvalid", "m_axi_awready", "m_axi_awaddr"))
+        held = {}       # address offered last clock without READY
         while True:
             await RisingEdge(d.clk)
             await ReadOnly()
             if not one(d.rst_n):
+                held.clear()
                 continue
             for n in xs:
                 assert getattr(d, n).value.is_resolvable, f"X on {n}"
+            for v, r, a in addr:
+                if not one(getattr(d, v)):
+                    assert a not in held, f"{v} dropped before its handshake"
+                    continue
+                full = int(getattr(d, a).value)
+                self.taps[a].check(full)
+                if a in held:
+                    assert full == held[a], f"{a} moved while stalled: {held[a]:#x} -> {full:#x}"
+                if one(getattr(d, r)):
+                    held.pop(a, None)
+                else:
+                    held[a] = full
 
     # -- registers --------------------------------------------------------
     async def rd(self, addr):
@@ -630,7 +653,7 @@ async def rx_write_data_before_address_fault(dut):
     assert len(b.axi.wq) == 1 and b.src.idle()
     for _ in range(4):
         assert not b.axi.aw and one(dut.m_axi_awvalid)
-        assert int(dut.m_axi_awaddr.value) & M32 == older and int(dut.m_axi_awlen.value) == 0
+        assert b.taps["m_axi_awaddr"].value == older and int(dut.m_axi_awlen.value) == 0
         await ClockCycles(dut.clk, 1)
 
     await b.cmd(RX, "STOP")

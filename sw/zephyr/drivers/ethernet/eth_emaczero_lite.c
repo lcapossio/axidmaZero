@@ -327,13 +327,15 @@ static void emz_dma_rx_callback(const struct device *dma, void *user_data, uint3
 }
 
 /*
- * The DMA API carries 32-bit addresses without CONFIG_DMA_64BIT: refuse a
- * buffer it would truncate (a 64-bit CPU with RAM above 4 GiB) rather than
- * point the DMA at the low 4 GiB.
+ * The DMA API carries 32-bit addresses without CONFIG_DMA_64BIT: a buffer
+ * above 4 GiB (a 64-bit CPU with RAM there) would be truncated into the low
+ * 4 GiB. emz_init() checks the driver's own storage whole; a zero-copy TX
+ * buffer that fails falls back to the copy path.
  */
-static bool emz_dma_addr_ok(const void *p)
+static bool emz_dma_range_ok(const void *p, size_t len)
 {
-	return IS_ENABLED(CONFIG_DMA_64BIT) || (uint64_t)(uintptr_t)p <= UINT32_MAX;
+	return IS_ENABLED(CONFIG_DMA_64BIT) ||
+	       (len != 0 && (uint64_t)(uintptr_t)p <= (uint64_t)UINT32_MAX - (len - 1));
 }
 
 /*
@@ -347,9 +349,6 @@ static int emz_rx_post(const struct device *dev, struct emz_rx_buf *rx)
 	struct emz_data *data = dev->data;
 	int ret;
 
-	if (!emz_dma_addr_ok(rx->data)) {
-		return -EINVAL;
-	}
 	if (!data->rx_dma_configured) {
 		struct dma_block_config block = {
 			.dest_address = (uintptr_t)rx->data,
@@ -694,7 +693,7 @@ static const uint8_t *emz_tx_zero_copy_buf(struct net_pkt *pkt, size_t len)
 	struct net_buf *frag = pkt->buffer;
 
 	if (frag == NULL || frag->frags != NULL || frag->len != len ||
-	    !IS_ALIGNED(frag->data, sizeof(uint32_t))) {
+	    !IS_ALIGNED(frag->data, sizeof(uint32_t)) || !emz_dma_range_ok(frag->data, len)) {
 		return NULL;
 	}
 	return frag->data;
@@ -727,9 +726,6 @@ static int emz_tx_post(const struct device *dev, const uint8_t *buf, size_t len)
 	struct emz_data *data = dev->data;
 	int ret;
 
-	if (!emz_dma_addr_ok(buf)) {
-		return -EINVAL;
-	}
 	if (!data->tx_dma_configured) {
 		struct dma_block_config block = {
 			.source_address = (uintptr_t)buf,
@@ -1108,6 +1104,11 @@ static int emz_init(const struct device *dev)
 	if (!device_is_ready(cfg->dma) || !device_is_ready(cfg->phy)) {
 		LOG_ERR("DMA or PHY device not ready");
 		return -ENODEV;
+	}
+	if (!emz_dma_range_ok(cfg->rx_storage, (size_t)EMZ_RX_BUF_COUNT * EMZ_BUF_SIZE) ||
+	    !emz_dma_range_ok(cfg->tx_storage, (size_t)EMZ_TX_BUF_COUNT * EMZ_BUF_SIZE)) {
+		LOG_ERR("packet buffers above 4 GiB: enable CONFIG_DMA_64BIT");
+		return -EINVAL;
 	}
 
 	ret = net_eth_mac_load(&cfg->mac_cfg, data->mac);

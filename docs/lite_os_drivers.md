@@ -23,9 +23,11 @@ bare-metal API selects another window (`axdz_lite_set_window()`, or a
 ring above 4 GiB). Linux keeps rings and buffers there with a 32-bit
 DMA mask. Zephyr refuses to start with a ring outside the low 4 GiB,
 and refuses a block address that does not fit a pointer
-(`CONFIG_DMA_64BIT` on a 32-bit CPU) instead of truncating it. Its
-emacZero Ethernet client likewise refuses a buffer the DMA API would
-truncate (above 4 GiB on a 64-bit CPU without `CONFIG_DMA_64BIT`).
+(`CONFIG_DMA_64BIT` on a 32-bit CPU) instead of truncating it. On a
+64-bit CPU without `CONFIG_DMA_64BIT`, where the DMA API carries 32-bit
+addresses, its emacZero Ethernet client refuses to start with packet
+buffers above 4 GiB, and sends a frame whose network buffer lies there
+through its own TX buffers instead of in place.
 
 The lite C driver and the headers it includes are dual-licensed
 `GPL-2.0-only OR Apache-2.0`, as are the Linux provider files. The Zephyr

@@ -248,8 +248,9 @@ def main() -> int:
     if not (verilator and cc and cxx):
         print("cosim: needs verilator and a C and C++ compiler in PATH", file=sys.stderr)
         return 1
-    if not (GEN / "axidmazero_abi.h").exists():
-        run([sys.executable, str(ROOT / "scripts" / "gen_abi.py")], env)
+    # always: headers left by another checkout may lack this one's constants
+    # (gen_abi rewrites only the files that change)
+    run([sys.executable, str(ROOT / "scripts" / "gen_abi.py"), "--headers-only"], env)
     # the runtime sources wherever this Verilator keeps them (installed or source tree)
     vroot = subprocess.run([verilator, "--getenv", "VERILATOR_ROOT"], env=env, capture_output=True,
                            text=True).stdout.strip()
