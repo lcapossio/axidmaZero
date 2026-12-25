@@ -82,7 +82,11 @@ OOC_PROFILES = {"axidmaz_core": {"stage1": STAGE1, "minimal": PROFILES["minimal"
                                       "lite_ring_o4": LiteParams(outstanding=4),
                                       "lite_ring32_o4": LiteParams(ring_log2=5, outstanding=4),
                                       "lite_ring_txu": LiteParams(tx_user=1),
-                                      "lite_direct_txu": LiteParams(descriptor_ring=0, tx_user=1)}}
+                                      "lite_direct_txu": LiteParams(descriptor_ring=0, tx_user=1),
+                                      "lite_ring_a40": LiteParams(addr_bits=40),
+                                      "lite_ring_a64": LiteParams(addr_bits=64),
+                                      "lite_direct_a40": LiteParams(descriptor_ring=0, addr_bits=40),
+                                      "lite_direct_a64": LiteParams(descriptor_ring=0, addr_bits=64)}}
 GEN = ROOT / "build" / "gen"
 SCRIPTS = Path(__file__).resolve().parent / "scripts"
 
@@ -199,6 +203,9 @@ def main() -> int:
                 for sp in periods:
                     tag = name if sp is None else f"{name}_p{sp:.2f}".replace(".", "p")
                     body.append(f"    {{{top} {tag} {sp or args.period or period} {{{gens}}}}}")
+        if not body:
+            print("build: no OOC run matches --top/--profile", file=sys.stderr)
+            return 1
         # a sweep runs as two Vivado processes, each with half the jobs
         nproc = 2 if args.sweep and len(body) > 1 else 1
         jobs = max(1, args.jobs // nproc)

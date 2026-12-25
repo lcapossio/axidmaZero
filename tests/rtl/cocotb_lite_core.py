@@ -68,6 +68,10 @@ GUARD = 0xA5
 HEARTBEAT_NS = 200_000
 SLVERR = 2
 TLAST_TUSER = LITE.field_of(LITE.control, "TLAST_TUSER").mask
+# ADDR_HI builds: each channel in its own 4 GiB window (cut to the bits built);
+# the bench keeps every TX address below RX_LOW and every RX one at or above it
+WINDOW = {TX: 0xA5C3_96E1, RX: 0x5A3C_691E}
+RX_LOW = RING_BASE[RX]
 
 
 def cfield(reg, name, word):
@@ -175,6 +179,39 @@ class Source:
             self.ready = held and one(d.s_axis_tready)
 
 
+class AddrTap:
+    """m_axi_araddr / m_axi_awaddr as the bench's AXI slave sees them: each
+    address read must carry the window of the channel owning its low 32
+    bits, and the slave gets the low 32 bits (its memory is flat)."""
+
+    def __init__(self, sig, window, name):
+        self.sig, self.window, self.name = sig, window, name
+        self.seen = {TX: 0, RX: 0}
+
+    def check(self, v):
+        """v, a whole address, carries its channel's window; returns the channel."""
+        lo, hi = v & M32, v >> 32
+        c = RX if lo >= RX_LOW else TX
+        assert hi == self.window[c], f"{self.name} {v:#x}: window {hi:#x}, expected {self.window[c]:#x}"
+        return c
+
+    @property
+    def value(self):
+        v = int(self.sig.value)
+        self.seen[self.check(v)] += 1
+        return v & M32
+
+
+class DutView:
+    """The dut, with the AXI address outputs behind an AddrTap."""
+
+    def __init__(self, dut, taps):
+        self._dut, self._taps = dut, taps
+
+    def __getattr__(self, name):
+        return self._taps.get(name) or getattr(self._dut, name)
+
+
 class Bench:
     def __init__(self, dut, rng):
         self.dut, self.rng = dut, rng
@@ -185,10 +222,12 @@ class Bench:
                             rx_fifo_words=g("RX_FIFO_WORDS") or None, rx_drop=g("RX_DROP"),
                             outstanding=g("OUTSTANDING"),
                             clk_hz=g("CLK_HZ"), impl_rev=g("IMPL_REV"), st_bytes_log2=g("ST_BYTES_LOG2"),
-                            tx_user=g("TX_USER"))
+                            tx_user=g("TX_USER"), addr_bits=g("ADDR_BITS"))
         self.ring = bool(self.p.descriptor_ring)
         self.mem = Memory()
-        self.axi = Axi(dut, self.mem, MemP, rng)
+        self.window = {c: w & self.p.addr_hi_mask for c, w in WINDOW.items()}
+        self.taps = {n: AddrTap(getattr(dut, n), self.window, n) for n in ("m_axi_araddr", "m_axi_awaddr")}
+        self.axi = Axi(DutView(dut, self.taps), self.mem, MemP, rng)
         self.sink = Sink(dut, rng)
         self.src = Source(dut, rng)
         self.lite = AxiLiteMaster(AxiLiteBus.from_prefix(dut, "s_axil"), dut.clk, dut.rst_n,
@@ -201,16 +240,35 @@ class Bench:
         cocotb.start_soon(self.xcheck())
 
     async def xcheck(self):
+        """Every clock: no X on the handshakes, and each AXI address carries
+        its channel's window on every cycle VALID is high (not only at the
+        handshake the slave samples) and holds, whole, until READY."""
         d = self.dut
         xs = ("m_axi_arvalid", "m_axi_awvalid", "m_axi_wvalid", "m_axis_tvalid", "s_axis_tready", "irq",
               "s_axil_bvalid", "s_axil_rvalid")
+        addr = (("m_axi_arvalid", "m_axi_arready", "m_axi_araddr"),
+                ("m_axi_awvalid", "m_axi_awready", "m_axi_awaddr"))
+        held = {}       # address offered last clock without READY
         while True:
             await RisingEdge(d.clk)
             await ReadOnly()
             if not one(d.rst_n):
+                held.clear()
                 continue
             for n in xs:
                 assert getattr(d, n).value.is_resolvable, f"X on {n}"
+            for v, r, a in addr:
+                if not one(getattr(d, v)):
+                    assert a not in held, f"{v} dropped before its handshake"
+                    continue
+                full = int(getattr(d, a).value)
+                self.taps[a].check(full)
+                if a in held:
+                    assert full == held[a], f"{a} moved while stalled: {held[a]:#x} -> {full:#x}"
+                if one(getattr(d, r)):
+                    held.pop(a, None)
+                else:
+                    held[a] = full
 
     # -- registers --------------------------------------------------------
     async def rd(self, addr):
@@ -242,6 +300,8 @@ class Bench:
         await self.cwr(c, "CMD", QCMD[name])
 
     async def start(self, c, cfg=0):
+        if self.p.addr_bits > 32:
+            await self.cwr(c, "ADDR_HI", self.window[c])
         if self.ring:
             await self.cwr(c, "RING_BASE", RING_BASE[c])
         if cfg:
@@ -478,6 +538,13 @@ async def traffic(dut):
     # sequences wrap the ring several times on a small ring
     if b.ring and b.p.ring_log2 <= 4:
         await run_traffic(b, 40, 40, short=True)
+    if b.p.addr_bits > 32:
+        # every kind of access went out in its channel's window: TX payload
+        # reads and RX payload writes, and in the ring tier both channels'
+        # descriptor reads and RESULT writes
+        ar, aw = b.taps["m_axi_araddr"].seen, b.taps["m_axi_awaddr"].seen
+        assert ar[TX] and aw[RX], (ar, aw)
+        assert not b.ring or (ar[RX] and aw[TX]), (ar, aw)
 
 
 @cocotb.test()
@@ -586,7 +653,7 @@ async def rx_write_data_before_address_fault(dut):
     assert len(b.axi.wq) == 1 and b.src.idle()
     for _ in range(4):
         assert not b.axi.aw and one(dut.m_axi_awvalid)
-        assert int(dut.m_axi_awaddr.value) == older and int(dut.m_axi_awlen.value) == 0
+        assert b.taps["m_axi_awaddr"].value == older and int(dut.m_axi_awlen.value) == 0
         await ClockCycles(dut.clk, 1)
 
     await b.cmd(RX, "STOP")
@@ -713,7 +780,7 @@ async def rx_prefetch_stop_drains_held_address(dut):
     held = b.slot(RX, buffers[1][0])
     for _ in range(64):
         await ClockCycles(dut.clk, 1)
-        if one(dut.m_axi_arvalid) and int(dut.m_axi_araddr.value) == held:
+        if one(dut.m_axi_arvalid) and int(dut.m_axi_araddr.value) & M32 == held:
             break
     else:
         raise AssertionError("younger descriptor address was not offered")
@@ -722,7 +789,7 @@ async def rx_prefetch_stop_drains_held_address(dut):
     await b.cmd(RX, "STOP")
     await b.cmd(RX, "ENABLE")
     assert await b.state(RX) == QST["STOPPING"]
-    assert one(dut.m_axi_arvalid) and int(dut.m_axi_araddr.value) == held
+    assert one(dut.m_axi_arvalid) and int(dut.m_axi_araddr.value) & M32 == held
     b.axi.ar_stall_at = None
     await b.wait_state(RX, "QUIESCENT")
     await b.cmd(RX, "ENABLE")
@@ -755,7 +822,7 @@ async def rx_prefetch_read_fault_during_stop(dut, admit_older):
         b.src.send(b"\xb4")
     for _ in range(64):
         await ClockCycles(dut.clk, 1)
-        if b.src.idle() and one(dut.m_axi_arvalid) and int(dut.m_axi_araddr.value) == bad_bd:
+        if b.src.idle() and one(dut.m_axi_arvalid) and int(dut.m_axi_araddr.value) & M32 == bad_bd:
             break
     else:
         raise AssertionError("younger descriptor address was not held as expected")
@@ -1389,3 +1456,33 @@ async def commands(dut):
         await b.wait_for(lambda: _done_is(b, TX, 1), "direct TX")
         assert b.sink.packets[-1] == data
         assert await b.crd(TX, "RESULT_BYTES") == 12
+
+
+@cocotb.test()
+async def addr_hi(dut):
+    """ADDR_HI: RWS (DISABLED only, byte strobes), only the bits built,
+    cleared by an accepted RESET; not built at ADDR_BITS = 32."""
+    b = await setup(dut)
+    mask = b.p.addr_hi_mask
+    for c in (TX, RX):
+        await b.cwr(c, "ADDR_HI", 0xFFFF_FFFF)
+        assert await b.crd(c, "ADDR_HI") == mask
+        await b.cwr(c, "ADDR_HI", 0, strb=0x1)              # one byte lane
+        assert await b.crd(c, "ADDR_HI") == mask & 0xFFFF_FF00
+        await b.cwr(c, "ADDR_HI", 0)
+        await b.start(c)
+        assert await b.crd(c, "ADDR_HI") == b.window[c]
+        await b.cwr(c, "ADDR_HI", ~b.window[c] & M32)       # ignored outside DISABLED
+        assert await b.crd(c, "ADDR_HI") == b.window[c]
+    await run_traffic(b, 6, 6, short=True)                  # still in the windows set at start
+    for c in (TX, RX):
+        await b.cmd(c, "STOP")
+        await b.wait_state(c, "QUIESCENT")
+        await b.reset_chan(c)
+        assert await b.crd(c, "ADDR_HI") == 0
+    # BOUNDS is the 32-bit space, with ADDR_HI the channel's 4 GiB window: a
+    # buffer crossing its top faults before any access (none leaves the window)
+    for c, n in ((TX, 32), (RX, 64)):
+        await b.start(c)
+        await b.post(c, 0xFFFF_FFF0, n)
+        await expect_fault(b, c, "BOUNDS", 0)

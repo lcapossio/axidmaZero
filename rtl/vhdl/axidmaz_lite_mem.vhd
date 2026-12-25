@@ -8,8 +8,8 @@
 -- register names and generate labels. See the Verilog for the design notes.
 --
 -- Merges the TX (requester 0) and RX (requester 1) engines onto one AXI4
--- master with 32-bit addresses and data: OUTSTANDING read bursts and
--- OUTSTANDING write bursts in flight (1, 2 or 4).
+-- master with 32-bit data and ADDR_BITS-bit addresses: OUTSTANDING read
+-- bursts and OUTSTANDING write bursts in flight (1, 2 or 4).
 --
 -- Reset is synchronous, active low.
 
@@ -20,7 +20,8 @@ use work.axidmaz_pkg.all;
 
 entity axidmaz_lite_mem is
     generic (
-        OUTSTANDING : integer := 1
+        OUTSTANDING : integer := 1;
+        ADDR_BITS   : integer := 32           -- each requester's address, ADDR_HI above bit 31
     );
     port (
         clk           : in  std_logic;
@@ -28,7 +29,7 @@ entity axidmaz_lite_mem is
 
         -- read requesters (0 TX, 1 RX)
         rq            : in  std_logic_vector(1 downto 0);
-        rq_addr       : in  std_logic_vector(63 downto 0);  -- {RX, TX}
+        rq_addr       : in  std_logic_vector(2*ADDR_BITS-1 downto 0);  -- {RX, TX}
         rq_len        : in  std_logic_vector(15 downto 0);  -- beats - 1, {RX, TX}
         rq_ack        : out std_logic_vector(1 downto 0);
         r_beat        : out std_logic_vector(1 downto 0);   -- an R beat for this requester
@@ -38,7 +39,7 @@ entity axidmaz_lite_mem is
 
         -- write requesters
         wq            : in  std_logic_vector(1 downto 0);
-        wq_addr       : in  std_logic_vector(63 downto 0);
+        wq_addr       : in  std_logic_vector(2*ADDR_BITS-1 downto 0);
         wq_len        : in  std_logic_vector(15 downto 0);
         wq_ack        : out std_logic_vector(1 downto 0);
         w_valid       : in  std_logic_vector(1 downto 0);
@@ -49,7 +50,7 @@ entity axidmaz_lite_mem is
         b_done        : out std_logic_vector(1 downto 0);   -- the B response for this requester
         b_resp        : out std_logic_vector(1 downto 0);
 
-        m_axi_araddr  : out std_logic_vector(31 downto 0);
+        m_axi_araddr  : out std_logic_vector(ADDR_BITS-1 downto 0);
         m_axi_arlen   : out std_logic_vector(7 downto 0);
         m_axi_arsize  : out std_logic_vector(2 downto 0);
         m_axi_arburst : out std_logic_vector(1 downto 0);
@@ -65,7 +66,7 @@ entity axidmaz_lite_mem is
         m_axi_rvalid  : in  std_logic;
         m_axi_rready  : out std_logic;
 
-        m_axi_awaddr  : out std_logic_vector(31 downto 0);
+        m_axi_awaddr  : out std_logic_vector(ADDR_BITS-1 downto 0);
         m_axi_awlen   : out std_logic_vector(7 downto 0);
         m_axi_awsize  : out std_logic_vector(2 downto 0);
         m_axi_awburst : out std_logic_vector(1 downto 0);
@@ -129,7 +130,7 @@ begin
         end process;
 
         m_axi_arvalid <= r_busy and not r_sent and sel2(rq, r_own);
-        m_axi_araddr  <= rq_addr(63 downto 32) when r_own = '1' else rq_addr(31 downto 0);
+        m_axi_araddr  <= rq_addr(2*ADDR_BITS-1 downto ADDR_BITS) when r_own = '1' else rq_addr(ADDR_BITS-1 downto 0);
         m_axi_arlen   <= rq_len(15 downto 8) when r_own = '1' else rq_len(7 downto 0);
         rq_ack        <= (m_axi_arvalid and m_axi_arready and r_own)
                        & (m_axi_arvalid and m_axi_arready and not r_own);
@@ -168,7 +169,7 @@ begin
         end process;
 
         m_axi_awvalid <= w_busy and not w_sent and sel2(wq, w_own);
-        m_axi_awaddr  <= wq_addr(63 downto 32) when w_own = '1' else wq_addr(31 downto 0);
+        m_axi_awaddr  <= wq_addr(2*ADDR_BITS-1 downto ADDR_BITS) when w_own = '1' else wq_addr(ADDR_BITS-1 downto 0);
         m_axi_awlen   <= wq_len(15 downto 8) when w_own = '1' else wq_len(7 downto 0);
         wq_ack        <= (m_axi_awvalid and m_axi_awready and w_own)
                        & (m_axi_awvalid and m_axi_awready and not w_own);
@@ -249,7 +250,7 @@ begin
         end process;
 
         m_axi_arvalid <= sel2(rq, a_own) when a_pend = '1' else r_new;
-        m_axi_araddr  <= rq_addr(63 downto 32) when r_own = '1' else rq_addr(31 downto 0);
+        m_axi_araddr  <= rq_addr(2*ADDR_BITS-1 downto ADDR_BITS) when r_own = '1' else rq_addr(ADDR_BITS-1 downto 0);
         m_axi_arlen   <= rq_len(15 downto 8) when r_own = '1' else rq_len(7 downto 0);
         rq_ack        <= (ar_hs and r_own) & (ar_hs and not r_own);
         r_beat        <= (m_axi_rvalid and r_head) & (m_axi_rvalid and not r_head);
@@ -317,7 +318,7 @@ begin
         end process;
 
         m_axi_awvalid <= g_pend and sel2(wq, g_own);
-        m_axi_awaddr  <= wq_addr(63 downto 32) when g_own = '1' else wq_addr(31 downto 0);
+        m_axi_awaddr  <= wq_addr(2*ADDR_BITS-1 downto ADDR_BITS) when g_own = '1' else wq_addr(ADDR_BITS-1 downto 0);
         m_axi_awlen   <= wq_len(15 downto 8) when g_own = '1' else wq_len(7 downto 0);
         wq_ack        <= (aw_hs and g_own) & (aw_hs and not g_own);
         m_axi_wvalid  <= d_have and sel2(w_valid, d_own);

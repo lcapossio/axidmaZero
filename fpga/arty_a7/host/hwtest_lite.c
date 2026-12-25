@@ -489,8 +489,9 @@ static void t_tlast_tuser(void)
         say("  not built (LITE_INFO.TX_USER 0): TLAST_TUSER refused");
         return;
     }
+    /* 0.8, or 0.9 when ADDR_HI is built too */
     CHECK((dev.version & AXDZ_LITE_VERSION_ABI_MINOR_MASK) >> AXDZ_LITE_VERSION_ABI_MINOR_LSB
-              == AXDZ_LITE_ABI_MINOR_TX_USER,
+              == (dev.addr_bits > 32u ? AXDZ_LITE_ABI_MINOR_ADDR_HI : AXDZ_LITE_ABI_MINOR_TX_USER),
           "TX_USER build reports version %#x", dev.version);
     /* one at a time: every length flagged, then clean */
     for (k = 0; k < sizeof lens / sizeof lens[0]; k++) {

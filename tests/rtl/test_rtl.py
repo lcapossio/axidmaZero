@@ -534,7 +534,14 @@ LITE_PARAMS = {name: p.rtl_parameters() for name, p in (
                                          outstanding=4, st_bytes_log2=2, packet_prefetch=1, tx_user=1,
                                          clk_hz=10_000_000)),
     ("direct_txu", LiteParams(descriptor_ring=0, tx_user=1, clk_hz=10_000_000)),
-    ("direct_st32_txu", LiteParams(descriptor_ring=0, rx_drop=1, st_bytes_log2=2, tx_user=1, clk_hz=10_000_000)))}
+    ("direct_st32_txu", LiteParams(descriptor_ring=0, rx_drop=1, st_bytes_log2=2, tx_user=1, clk_hz=10_000_000)),
+    # ADDR_BITS above 32: each channel's ADDR_HI window (ABI 0.9)
+    ("ring_small_a40", LiteParams(ring_log2=4, stride_log2=4, tx_slots=1, max_len=600, rx_cap_max=1024, max_burst=4,
+                                  rx_fifo_words=4, rx_drop=1, addr_bits=40, clk_hz=10_000_000)),
+    ("ring_o4_a64", LiteParams(outstanding=4, max_burst=8, addr_bits=64, clk_hz=10_000_000)),
+    ("direct_a64", LiteParams(descriptor_ring=0, addr_bits=64, clk_hz=10_000_000)),
+    ("direct_o4_a40", LiteParams(descriptor_ring=0, rx_drop=1, max_burst=4, rx_fifo_words=4, outstanding=4,
+                                 addr_bits=40, clk_hz=10_000_000)))}
 
 
 @pytest.mark.parametrize("variant", sorted(LITE_PARAMS))

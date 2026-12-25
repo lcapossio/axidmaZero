@@ -16,6 +16,19 @@ cache). The same driver source runs in the Verilator co-simulation and in
 the Arty board test, so the register-level behavior the OS drivers rely
 on is the co-simulated behavior.
 
+Both drivers probe every Lite ABI from 0.6 to 0.9. On a core built with
+`ADDR_BITS` above 32 (ABI 0.9, per-channel `ADDR_HI` windows), they use
+window 0, the low 4 GiB, which their buffers come from. Only the
+bare-metal API selects another window (`axdz_lite_set_window()`, or a
+ring above 4 GiB). Linux keeps rings and buffers there with a 32-bit
+DMA mask. Zephyr refuses to start with a ring outside the low 4 GiB,
+and refuses a block address that does not fit a pointer
+(`CONFIG_DMA_64BIT` on a 32-bit CPU) instead of truncating it. On a
+64-bit CPU without `CONFIG_DMA_64BIT`, where the DMA API carries 32-bit
+addresses, its emacZero Ethernet client refuses to start with packet
+buffers above 4 GiB, and sends a frame whose network buffer lies there
+through its own TX buffers instead of in place.
+
 The lite C driver and the headers it includes are dual-licensed
 `GPL-2.0-only OR Apache-2.0`, as are the Linux provider files. The Zephyr
 files are Apache-2.0.
@@ -64,7 +77,10 @@ API behavior, as a Xilinx AXI DMA client sees it:
   arms the interrupt.
 - **`dma_stop()`:** requests STOP and returns. `get_status().busy` stays
   set until the channel is quiescent, as the AXI DMA's does until it
-  halts.
+  halts. Completions the channel published before then may still be
+  called back, late with interrupt moderation, until `dma_config()`
+  resets the channel: each channel is reset by its own `dma_config()`
+  only, never by the other's.
 - **`get_status().busy`** is also set on a faulted channel until its
   outstanding AXI transactions have retired (STATUS.MEM_QUIET, and
   STREAM_QUIET for TX). A client that waits for `!busy` before taking its
@@ -78,8 +94,12 @@ API behavior, as a Xilinx AXI DMA client sees it:
   - `-EBADMSG` when the completion has BAD, TRUNCATED or ABORTED set,
     for any block.
     The channel keeps running and the buffer is the caller's again.
-  - `-EIO` once, after the completions before it, when the channel
-    faults. The channel then needs `dma_stop()` and `dma_config()`.
+  - `-EIO` once, when the channel faults, after every completion
+    published before it. A result write already offered at the fault
+    may still land and advance DONE, so the interrupt waits for
+    MEM_QUIET (up to 100 µs) and takes the completions up to DONE
+    first. Nothing is called back after it until `dma_config()`. The
+    channel then needs `dma_stop()` and `dma_config()`.
 - **`dma_axidmazero_lite_last_result()`:** called from the callback, it
   gives the bytes and flags of that completion. It replaces
   `dma_xilinx_axi_dma_last_received_frame_length()`.
@@ -114,7 +134,8 @@ Behavior, as a client of `xilinx_dma` sees it:
 
 - **`dmaengine_prep_slave_single()` / `prep_slave_sg`:**
   - Takes one segment, 4-byte aligned, below 4 GiB (the DMA mask is 32
-    bits).
+    bits). A core built with `ADDR_BITS` above 32 (ABI 0.9) probes, and
+    both channels stay in window 0, the low 4 GiB.
   - TX: 1 to MAX_LEN bytes.
   - RX: a multiple of 4, up to RX_CAP_MAX. The length is rounded down to
     whole words.
@@ -215,6 +236,12 @@ beside a tree that still has the original.
      its completions. Check its return: if the reset fails, the buffers
      are not safe to reuse.
    - `emz_dma_recover()` already takes back every posted buffer itself.
+   - It rebuilds RX at once but leaves TX for the next send's
+     `dma_config()`. Until then the stopped TX channel may still call
+     back completions of the old ring, which must not count against the
+     new ring's slots. The in-tree client
+     (`sw/zephyr/drivers/ethernet/eth_emaczero_lite.c`) keeps them off
+     with `tx_ring_live`.
 9. **Hardware wrappers:**
    - The RX error gate in front of S2MM can go: the core reports BAD per
      packet.

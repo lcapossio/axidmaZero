@@ -12,7 +12,8 @@ memory bus, optional data realignment, `NONHALT`, address windows, split
 masters, and a jumbo frame profile with four AXI bursts in flight per
 direction. Lite uses ABI 0.6 for 8-bit streams and ABI 0.7 for 32-bit
 streams; a build with the optional TX TUSER output (`TX_USER`) reports
-ABI 0.8 at either width. The bare-metal, Zephyr and Linux drivers share the Lite probe.
+ABI 0.8 at either width, and any build with `ADDR_BITS` above 32 reports
+ABI 0.9. The bare-metal, Zephyr and Linux drivers share the Lite probe.
 Sections 15 and 16 track implementation status. The
 [performance guide](performance.md) dates and labels the measured results.
 
@@ -1882,8 +1883,10 @@ equivalent of the AMD AXI DMA:
 - No status/control stream and no APP words in descriptors. emacZero
   does not use them.
 - No data realignment (DRE): buffers must be 4-byte aligned.
-- 32-bit addresses and memory data. Both stream widths omit TID and
-  TDEST. TX TUSER is optional (`TX_USER`, one bit on the TLAST beat).
+- 32-bit memory data. Addresses are 32-bit by default; `ADDR_BITS` up to
+  64 adds a per-channel `ADDR_HI` register, so each channel works in one
+  4 GiB window (AMD's 64-bit build carries full addresses in its
+  descriptors). Both stream widths omit TID and TDEST. TX TUSER is optional (`TX_USER`, one bit on the TLAST beat).
 - Lengths up to 65,535 bytes (AMD supports up to 26 bits; emacZero's
   instance uses 16).
 - No multichannel mode, cyclic descriptor mode or keyhole bursts, and
@@ -1955,9 +1958,15 @@ recovery below is not implemented there):
   Python model (`model/axidmazero_model/lite.py`), with AXI protocol
   checks and random backpressure. They cover seven builds: ring, a small
   ring with `RX_DROP`, direct, direct with `RX_DROP`, ring with 2 and with
-  4 AXI bursts in flight (`OUTSTANDING`), and direct with 4.
+  4 AXI bursts in flight (`OUTSTANDING`), and direct with 4. Further builds
+  cover 32-bit streams, `PACKET_PREFETCH` and `TX_USER`. Four more use
+  `ADDR_BITS` 40 or 64 in both tiers. Their TX and RX windows differ, and
+  every AXI address is checked against its channel's window.
 - **C driver co-simulation:** `scripts/run_cosim.py` with variants
   `lite`, `lite_direct` and `lite_emac`, and `tests/cosim/cosim_lite.cpp`.
+  `lite_a40` (ring tier, `ADDR_BITS` 40) and `lite_direct_a64` (direct
+  tier, 64) put DMA memory above 4 GiB, so every access depends on the
+  `ADDR_HI` window the driver programs.
   The driver source, as it would run on a board, drives the Verilated
   core. The tests cover:
   - probe, and TX and RX traffic with random backpressure;

@@ -61,6 +61,13 @@ static uint8_t *slot_of(const axdz_lite_chan_t *ch, uint32_t seq)
     return ch->ring + ((uintptr_t)(seq & (n - 1u)) << ch->dev->stride_log2);
 }
 
+/* The device address of a 32-bit buffer address of the channel: its
+ * ADDR_HI window on top. */
+static uint64_t dev_addr(const axdz_lite_chan_t *ch, uint32_t lo)
+{
+    return ((uint64_t)ch->window << 32) | lo;
+}
+
 /* Descriptors are little-endian 32-bit words at 4-byte aligned offsets of
  * an aligned slot (memcpy: the slot may be read by hardware, the CPU sees
  * it only through these copies). On a little-endian GCC or Clang build
@@ -104,7 +111,7 @@ int axdz_lite_detect(uintptr_t base)
 
 int axdz_lite_probe(axdz_lite_dev_t *dev, uintptr_t base)
 {
-    uint32_t v, minor, info, lim;
+    uint32_t v, minor, info, lim, addr_hi;
 
     memset(dev, 0, sizeof(*dev));
     dev->base = base;
@@ -112,11 +119,11 @@ int axdz_lite_probe(axdz_lite_dev_t *dev, uintptr_t base)
         return AXDZ_E_ID;
     v = rd32(base + AXDZ_LITE_REG_VERSION);
     /* Both stream widths share the same software contract; 0.8 (either
-     * width) adds TX_USER, discovered in LITE_INFO. */
+     * width) adds TX_USER and 0.9 ADDR_HI, both discovered in LITE_INFO. */
     minor = field(v, AXDZ_LITE_VERSION_ABI_MINOR_MASK, AXDZ_LITE_VERSION_ABI_MINOR_LSB);
     if (field(v, AXDZ_LITE_VERSION_ABI_MAJOR_MASK, AXDZ_LITE_VERSION_ABI_MAJOR_LSB) != AXDZ_LITE_ABI_MAJOR
         || (minor != AXDZ_LITE_ABI_MINOR && minor != AXDZ_LITE_ABI_MINOR_STREAM32
-            && minor != AXDZ_LITE_ABI_MINOR_TX_USER))
+            && minor != AXDZ_LITE_ABI_MINOR_TX_USER && minor != AXDZ_LITE_ABI_MINOR_ADDR_HI))
         return AXDZ_E_ABI;
     dev->version = v;
     dev->caps0 = rd32(base + AXDZ_LITE_REG_CAPS0);
@@ -133,9 +140,18 @@ int axdz_lite_probe(axdz_lite_dev_t *dev, uintptr_t base)
     dev->tx_slots = field(info, AXDZ_LITE_LITE_INFO_TX_SLOTS_MASK, AXDZ_LITE_LITE_INFO_TX_SLOTS_LSB);
     dev->rx_drop = field(info, AXDZ_LITE_LITE_INFO_RX_DROP_MASK, AXDZ_LITE_LITE_INFO_RX_DROP_LSB);
     dev->tx_user = field(info, AXDZ_LITE_LITE_INFO_TX_USER_MASK, AXDZ_LITE_LITE_INFO_TX_USER_LSB);
-    /* TX_USER is the ABI 0.8 addition: reported exactly by 0.8 cores */
-    if (dev->tx_user != (minor == AXDZ_LITE_ABI_MINOR_TX_USER))
+    addr_hi = field(info, AXDZ_LITE_LITE_INFO_ADDR_HI_MASK, AXDZ_LITE_LITE_INFO_ADDR_HI_LSB);
+    dev->addr_bits = field(rd32(base + AXDZ_LITE_REG_BUS_INFO), AXDZ_LITE_BUS_INFO_Q_ADDR_BITS_MASK,
+                           AXDZ_LITE_BUS_INFO_Q_ADDR_BITS_LSB);
+    /* ADDR_HI is the ABI 0.9 addition: reported exactly by 0.9 cores, which
+     * report TX_USER by LITE_INFO alone; before 0.9, TX_USER is reported
+     * exactly by 0.8 */
+    if (minor == AXDZ_LITE_ABI_MINOR_ADDR_HI) {
+        if (!addr_hi || dev->addr_bits <= 32u || dev->addr_bits > AXDZ_LITE_ADDR_BITS_MAX)
+            return AXDZ_E_ABI;
+    } else if (addr_hi || dev->addr_bits != 32u || dev->tx_user != (minor == AXDZ_LITE_ABI_MINOR_TX_USER)) {
         return AXDZ_E_ABI;
+    }
     dev->max_burst = field(lim, AXDZ_LITE_LITE_LIMITS_MAX_BURST_MASK, AXDZ_LITE_LITE_LIMITS_MAX_BURST_LSB);
     dev->rx_fifo_words = field(lim, AXDZ_LITE_LITE_LIMITS_RX_FIFO_WORDS_MASK, AXDZ_LITE_LITE_LIMITS_RX_FIFO_WORDS_LSB);
     dev->rx_cap_max = field(lim, AXDZ_LITE_LITE_LIMITS_RX_CAP_MAX_MASK, AXDZ_LITE_LITE_LIMITS_RX_CAP_MAX_LSB);
@@ -189,11 +205,31 @@ int axdz_lite_configure(axdz_lite_chan_t *ch, void *ring, uint32_t cfg)
     return axdz_lite_configure_dma(ch, ring, ring != 0 ? AXDZ_VIRT_TO_DMA(ring) : 0u, cfg);
 }
 
+/* hi fits ADDR_HI: 0 without it, else bits addr_bits-1:32 */
+static int window_ok(const axdz_lite_dev_t *dev, uint64_t hi)
+{
+    return hi == 0u || (dev->addr_bits > 32u && (hi >> (dev->addr_bits - 32u)) == 0u);
+}
+
+int axdz_lite_set_window(axdz_lite_chan_t *ch, uint32_t hi)
+{
+    if (ch->dev->ring || !window_ok(ch->dev, hi))
+        return AXDZ_E_INVAL;
+    if (state_of(c_status(ch)) != AXDZ_LITE_QSTATE_DISABLED)
+        return AXDZ_E_STATE;
+    /* reclaim() reports addresses in the window they were submitted in */
+    if (ch->prod != ch->consumed)
+        return AXDZ_E_PENDING;
+    ch->window = hi;
+    return AXDZ_OK;
+}
+
 int axdz_lite_configure_dma(axdz_lite_chan_t *ch, void *ring, uint64_t base, uint32_t cfg)
 {
     const axdz_lite_dev_t *dev = ch->dev;
     uint32_t span = axdz_lite_ring_bytes(dev);
-    uint32_t st;
+    uint32_t st, window = ch->window;
+    uint64_t lo = base & 0xFFFFFFFFu;
 
     if ((cfg & ~AXDZ_LITE_CFG_DROP_NORES_MASK) != 0u
         || ((cfg & AXDZ_LITE_CFG_DROP_NORES_MASK) && !(dev->rx_drop && ch->index == AXDZ_LITE_CHAN_RX)))
@@ -201,10 +237,11 @@ int axdz_lite_configure_dma(axdz_lite_chan_t *ch, void *ring, uint64_t base, uin
     if (dev->ring) {
         if (ring == 0)
             return AXDZ_E_INVAL;
-        /* aligned to the span, which then ends inside 32 bits */
-        if (base >= ((uint64_t)1 << 32) || (base & (span - 1u)) != 0u
-            || base + span > ((uint64_t)1 << 32))
+        /* the ring's 4 GiB window is the channel's (ADDR_HI); aligned to
+         * the span, it then ends inside the window */
+        if (!window_ok(dev, base >> 32) || (lo & (span - 1u)) != 0u || lo + span > ((uint64_t)1 << 32))
             return AXDZ_E_INVAL;
+        window = (uint32_t)(base >> 32);
         /* the CPU's view too: ld32()/st32() are word accesses */
         if (((uintptr_t)ring & 3u) != 0u)
             return AXDZ_E_INVAL;
@@ -219,8 +256,12 @@ int axdz_lite_configure_dma(axdz_lite_chan_t *ch, void *ring, uint64_t base, uin
          * RESULT hardware has written. */
         memset(ring, 0, span);
         AXDZ_CACHE_CLEAN(ring, span);
-        wr32(CREG(ch, AXDZ_LITE_CREG_RING_BASE), (uint32_t)base);
+        wr32(CREG(ch, AXDZ_LITE_CREG_RING_BASE), (uint32_t)lo);
     }
+    /* RWS like RING_BASE; an accepted RESET clears it, so it is written
+     * on every CONFIGURE */
+    if (dev->addr_bits > 32u)
+        wr32(CREG(ch, AXDZ_LITE_CREG_ADDR_HI), window);
     if (dev->rx_drop)
         wr32(CREG(ch, AXDZ_LITE_CREG_CFG), cfg);
     st = c_cmd(ch, AXDZ_LITE_QCMD_CONFIGURE);
@@ -229,7 +270,9 @@ int axdz_lite_configure_dma(axdz_lite_chan_t *ch, void *ring, uint64_t base, uin
         return AXDZ_E_INVAL;
     }
     ch->ring = (uint8_t *)ring;
+    ch->window = window;
     c_forget(ch);
+    ch->live = 1u;
     return AXDZ_OK;
 }
 
@@ -284,6 +327,7 @@ int axdz_lite_reset(axdz_lite_chan_t *ch, uint32_t timeout_us)
 
     switch (st) {
     case AXDZ_LITE_QSTATE_DISABLED:
+        ch->live = 0u;
         return AXDZ_OK;
     case AXDZ_LITE_QSTATE_CONFIGURED:
     case AXDZ_LITE_QSTATE_QUIESCENT:
@@ -310,8 +354,13 @@ int axdz_lite_reset(axdz_lite_chan_t *ch, uint32_t timeout_us)
     }
     /* Entries from consumed to prod are back with software, without
      * results: axdz_lite_reclaim() returns them before the next configure
-     * (posted still tells which ones hardware had). */
+     * (posted still tells which ones hardware had). The ring, window and
+     * sequences stay for it, but the channel takes nothing more: DONE is 0
+     * now, which poll() must not read as a completion (it would be one
+     * whenever consumed is 0xFFFF), and a submission would land in the old
+     * ring. */
     ch->done_seen = ch->consumed;
+    ch->live = 0u;
     return AXDZ_OK;
 }
 
@@ -339,6 +388,7 @@ int axdz_lite_adopt(axdz_lite_chan_t *ch, uint32_t timeout_us)
     if (rc == AXDZ_OK) {
         ch->ring = 0;
         c_forget(ch);
+        ch->live = 0u;
     }
     return rc;
 }
@@ -362,10 +412,10 @@ int axdz_lite_reclaim(axdz_lite_chan_t *ch, axdz_lite_cpl_t *out)
     if (ch->dev->ring) {
         /* software's own words of the slot: never written by hardware */
         const uint8_t *s = slot_of(ch, ch->consumed);
-        out->addr = ld32(s + AXDZ_LITE_DESC_OFF_BUFFER_ADDR);
+        out->addr = dev_addr(ch, ld32(s + AXDZ_LITE_DESC_OFF_BUFFER_ADDR));
         out->cookie = ld32(s + AXDZ_LITE_DESC_OFF_SW_COOKIE);
     } else {
-        out->addr = ch->d_addr;
+        out->addr = dev_addr(ch, ch->d_addr);
         out->cookie = ch->d_cookie;
     }
     ch->consumed = (ch->consumed + 1u) & SEQ_MASK;
@@ -399,9 +449,12 @@ static int entry_ok(const axdz_lite_chan_t *ch, uint64_t addr, uint32_t len)
 {
     const axdz_lite_dev_t *dev = ch->dev;
 
-    /* addr first: a 64-bit address near the top would wrap the sum */
-    if (addr >= ((uint64_t)1 << 32) || (addr & 3u) != 0u
-        || addr + (((uint64_t)len + 3u) & ~(uint64_t)3u) > ((uint64_t)1 << 32))
+    uint64_t lo = addr & 0xFFFFFFFFu;
+
+    /* inside the channel's 4 GiB window (ADDR_HI; 0 without it), which
+     * the buffer, rounded up to whole words, must not leave (BOUNDS) */
+    if ((addr >> 32) != ch->window || (lo & 3u) != 0u
+        || lo + (((uint64_t)len + 3u) & ~(uint64_t)3u) > ((uint64_t)1 << 32))
         return 0;
     if (ch->index == AXDZ_LITE_CHAN_TX)
         return len >= 1u && len <= dev->max_len;
@@ -431,7 +484,8 @@ int axdz_lite_submit_dma(axdz_lite_chan_t *ch, uint64_t addr, uint32_t len, uint
         return AXDZ_E_INVAL;
     if (!entry_ok(ch, addr, len))
         return AXDZ_E_INVAL;
-    if (ch->dev->ring && ch->ring == 0)
+    /* not configured since chan_init() or the last RESET */
+    if (!ch->live)
         return AXDZ_E_STATE;
     if (axdz_lite_space(ch) == 0u)
         return AXDZ_E_FULL;
@@ -469,6 +523,8 @@ int axdz_lite_doorbell(axdz_lite_chan_t *ch)
 
     if (!ch->dev->ring || ch->posted == ch->prod)
         return AXDZ_OK;
+    if (!ch->live)
+        return AXDZ_E_STATE;
     /* a PROD write in another state is ignored with CMD_ERR: the entries
      * stay unposted for a later doorbell */
     st = state_of(c_status(ch));
@@ -488,6 +544,9 @@ int axdz_lite_poll(axdz_lite_chan_t *ch, axdz_lite_cpl_t *out)
 {
     const axdz_lite_dev_t *dev = ch->dev;
 
+    /* after a RESET, until the next configure: nothing completes */
+    if (!ch->live)
+        return AXDZ_E_EMPTY;
     if (ch->done_seen == ch->consumed) {
         uint32_t done = rd32(CREG(ch, AXDZ_LITE_CREG_DONE)) & AXDZ_LITE_DONE_SEQ_MASK;
         if (done == ch->consumed)
@@ -505,7 +564,7 @@ int axdz_lite_poll(axdz_lite_chan_t *ch, axdz_lite_cpl_t *out)
         uint32_t res;
         AXDZ_CACHE_INVALIDATE(s, 1u << dev->stride_log2);
         res = ld32(s + AXDZ_LITE_DESC_OFF_RESULT);
-        out->addr = ld32(s + AXDZ_LITE_DESC_OFF_BUFFER_ADDR);
+        out->addr = dev_addr(ch, ld32(s + AXDZ_LITE_DESC_OFF_BUFFER_ADDR));
         out->cookie = ld32(s + AXDZ_LITE_DESC_OFF_SW_COOKIE);
         out->bytes = field(res, AXDZ_LITE_DESC_RESULT_BYTES_MASK, AXDZ_LITE_DESC_RESULT_BYTES_LSB);
         out->cls = field(res, AXDZ_LITE_DESC_RESULT_CLASS_MASK, AXDZ_LITE_DESC_RESULT_CLASS_LSB);
@@ -514,7 +573,7 @@ int axdz_lite_poll(axdz_lite_chan_t *ch, axdz_lite_cpl_t *out)
     } else {
         /* the result registers hold the transfer until the next LEN */
         uint32_t st = c_status(ch);
-        out->addr = ch->d_addr;
+        out->addr = dev_addr(ch, ch->d_addr);
         out->cookie = ch->d_cookie;
         out->bytes = rd32(CREG(ch, AXDZ_LITE_CREG_RESULT_BYTES)) & AXDZ_LITE_RESULT_BYTES_BYTES_MASK;
         out->cls = field(st, AXDZ_LITE_STATUS_RESULT_CLASS_MASK, AXDZ_LITE_STATUS_RESULT_CLASS_LSB);

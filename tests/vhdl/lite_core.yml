@@ -11,10 +11,10 @@
 # discovery words here, composed with the channel, engine and memory
 # modules that lite_chan.yml, lite_tx.yml, lite_rx.yml and lite_mem.yml
 # prove one by one over every build. The configurations below cover each
-# tier, stream width, OUTSTANDING value, RX_DROP, TX_USER and
-# PACKET_PREFETCH, the TX_SLOTS = 0 and RX_FIFO_WORDS = 0 defaults, and the
-# 1 us divider at both CLK_HZ limits. Packet sizes are cut down to keep the
-# solver fast, as in lite_tx.yml.
+# tier, stream width, OUTSTANDING value, RX_DROP, TX_USER, PACKET_PREFETCH
+# and ADDR_BITS above 32, the TX_SLOTS = 0 and RX_FIFO_WORDS = 0 defaults,
+# and the 1 us divider at both CLK_HZ limits. Packet sizes are cut down to
+# keep the solver fast, as in lite_tx.yml.
 
 version: 1
 name: axidmaz_lite_core_parity
@@ -60,6 +60,10 @@ formal:
         - {DESCRIPTOR_RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, TX_SLOTS: 0, MAX_LEN: 66, RX_CAP_MAX: 128, MAX_BURST: 16, RX_FIFO_WORDS: 0, RX_DROP: 0, OUTSTANDING: 1, CLK_HZ: 125000000, IMPL_REV: 0, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0, TX_USER: 0}
         # direct, 32-bit, RX_DROP, TX_USER, four bursts, CLK_HZ at its 1 GHz ceiling
         - {DESCRIPTOR_RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, TX_SLOTS: 1, MAX_LEN: 66, RX_CAP_MAX: 128, MAX_BURST: 16, RX_FIFO_WORDS: 16, RX_DROP: 1, OUTSTANDING: 4, CLK_HZ: 1000000000, IMPL_REV: 65535, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 0, TX_USER: 1}
+        # ring, ADDR_HI at 40 bits, two bursts in flight
+        - {DESCRIPTOR_RING: 1, RING_LOG2: 4, DESC_STRIDE_LOG2: 4, TX_SLOTS: 2, MAX_LEN: 37, RX_CAP_MAX: 64, MAX_BURST: 4, RX_FIFO_WORDS: 4, RX_DROP: 0, OUTSTANDING: 2, CLK_HZ: 10000000, IMPL_REV: 0, ST_BYTES_LOG2: 0, PACKET_PREFETCH: 0, TX_USER: 0, ADDR_BITS: 40}
+        # direct, ADDR_HI at 64 bits, 32-bit streams
+        - {DESCRIPTOR_RING: 0, RING_LOG2: 8, DESC_STRIDE_LOG2: 6, TX_SLOTS: 0, MAX_LEN: 66, RX_CAP_MAX: 128, MAX_BURST: 16, RX_FIFO_WORDS: 0, RX_DROP: 1, OUTSTANDING: 1, CLK_HZ: 125000000, IMPL_REV: 0, ST_BYTES_LOG2: 2, PACKET_PREFETCH: 0, TX_USER: 0, ADDR_BITS: 64}
 
 synth:
   enabled: true
@@ -67,3 +71,4 @@ synth:
   param_sets:
     - {DESCRIPTOR_RING: 1}
     - {DESCRIPTOR_RING: 0, ST_BYTES_LOG2: 2, RX_DROP: 1, TX_USER: 1}
+    - {DESCRIPTOR_RING: 1, ADDR_BITS: 64}

@@ -171,11 +171,19 @@ struct emz_data {
 #if defined(CONFIG_ETH_EMACZERO_LITE_TX_ZERO_COPY)
 	/* packets MM2S is sending from, by TX slot; NULL for a copied frame */
 	struct net_pkt *tx_pkt[EMZ_TX_BUF_COUNT];
-	/* the slot MM2S completes next; tx_pkt_lock orders it with recovery */
+	/* the slot MM2S completes next; tx_ring_lock orders it with recovery */
 	size_t tx_done;
-	struct k_spinlock tx_pkt_lock;
 #endif
 	bool tx_dma_configured;
+	/*
+	 * MM2S completions count against the slots: from the dma_config() that
+	 * builds the TX ring until emz_dma_recover() drops its frames. The old
+	 * ring's channel lives on until the next dma_config() resets it, and a
+	 * completion it reports late (interrupt moderation) is not one of the
+	 * new ring's slots.
+	 */
+	bool tx_ring_live;
+	struct k_spinlock tx_ring_lock;
 
 	/* set from a DMA halt until emz_dma_recover() has rebuilt both channels */
 	atomic_t dma_recover_pending;
@@ -324,6 +332,18 @@ static void emz_dma_rx_callback(const struct device *dma, void *user_data, uint3
 	(void)dma_axidmazero_lite_last_result(dma, AXIDMAZERO_LITE_RX_CHANNEL, &bytes, NULL);
 	rx->len = bytes;
 	k_fifo_put(&data->rx_ready, rx);
+}
+
+/*
+ * The DMA API carries 32-bit addresses without CONFIG_DMA_64BIT: a buffer
+ * above 4 GiB (a 64-bit CPU with RAM there) would be truncated into the low
+ * 4 GiB. emz_init() checks the driver's own storage whole; a zero-copy TX
+ * buffer that fails falls back to the copy path.
+ */
+static bool emz_dma_range_ok(const void *p, size_t len)
+{
+	return IS_ENABLED(CONFIG_DMA_64BIT) ||
+	       (len != 0 && (uint64_t)(uintptr_t)p <= (uint64_t)UINT32_MAX - (len - 1));
 }
 
 /*
@@ -654,15 +674,23 @@ static void emz_dma_tx_callback(const struct device *dma, void *user_data, uint3
 		return;
 	}
 
+	k_spinlock_key_t key = k_spin_lock(&data->tx_ring_lock);
+
+	/* the old ring's, after the recovery: its slots are released already */
+	if (!data->tx_ring_live) {
+		k_spin_unlock(&data->tx_ring_lock, key);
+		return;
+	}
 #if defined(CONFIG_ETH_EMACZERO_LITE_TX_ZERO_COPY)
 	/* MM2S completes frames in the order they were posted */
-	k_spinlock_key_t key = k_spin_lock(&data->tx_pkt_lock);
 	struct net_pkt *pkt = data->tx_pkt[data->tx_done];
 
 	data->tx_pkt[data->tx_done] = NULL;
 	data->tx_done = (data->tx_done + 1) % EMZ_TX_BUF_COUNT;
-	k_spin_unlock(&data->tx_pkt_lock, key);
+#endif
+	k_spin_unlock(&data->tx_ring_lock, key);
 
+#if defined(CONFIG_ETH_EMACZERO_LITE_TX_ZERO_COPY)
 	if (pkt != NULL) {
 		net_pkt_unref(pkt);
 	}
@@ -681,25 +709,25 @@ static const uint8_t *emz_tx_zero_copy_buf(struct net_pkt *pkt, size_t len)
 	struct net_buf *frag = pkt->buffer;
 
 	if (frag == NULL || frag->frags != NULL || frag->len != len ||
-	    !IS_ALIGNED(frag->data, sizeof(uint32_t))) {
+	    !IS_ALIGNED(frag->data, sizeof(uint32_t)) || !emz_dma_range_ok(frag->data, len)) {
 		return NULL;
 	}
 	return frag->data;
 }
 
-/* Drop the packets of frames lost with the MM2S ring */
-static void emz_tx_release_all(struct emz_data *data)
+/* Drop the packets of frames lost with the MM2S ring; called with
+ * tx_ring_lock held */
+static void emz_tx_take_all(struct emz_data *data, struct net_pkt **pkts)
 {
-	struct net_pkt *pkts[EMZ_TX_BUF_COUNT];
-	k_spinlock_key_t key = k_spin_lock(&data->tx_pkt_lock);
-
 	for (int i = 0; i < EMZ_TX_BUF_COUNT; i++) {
 		pkts[i] = data->tx_pkt[i];
 		data->tx_pkt[i] = NULL;
 	}
 	data->tx_done = 0;
-	k_spin_unlock(&data->tx_pkt_lock, key);
+}
 
+static void emz_tx_unref_all(struct net_pkt **pkts)
+{
 	for (int i = 0; i < EMZ_TX_BUF_COUNT; i++) {
 		if (pkts[i] != NULL) {
 			net_pkt_unref(pkts[i]);
@@ -730,6 +758,11 @@ static int emz_tx_post(const struct device *dev, const uint8_t *buf, size_t len)
 
 		ret = dma_config(cfg->dma, AXIDMAZERO_LITE_TX_CHANNEL, &dma_cfg);
 		if (ret == 0) {
+			/* the reset in it dropped every completion of the old ring */
+			k_spinlock_key_t key = k_spin_lock(&data->tx_ring_lock);
+
+			data->tx_ring_live = true;
+			k_spin_unlock(&data->tx_ring_lock, key);
 			data->tx_dma_configured = true;
 		}
 		return ret;
@@ -851,11 +884,23 @@ static void emz_dma_recover(struct k_work *work)
 		return;
 	}
 
-	/* frames queued on MM2S are lost; the next send reconfigures the channel */
+	/*
+	 * Frames queued on MM2S are lost; the next send reconfigures the
+	 * channel. Until then the stopped channel may still report completions
+	 * of the old ring: tx_ring_live keeps them off tx_done and tx_free.
+	 */
 	data->tx_dma_configured = false;
 	data->tx_next = 0;
+	key = k_spin_lock(&data->tx_ring_lock);
+	data->tx_ring_live = false;
 #if defined(CONFIG_ETH_EMACZERO_LITE_TX_ZERO_COPY)
-	emz_tx_release_all(data);
+	struct net_pkt *pkts[EMZ_TX_BUF_COUNT];
+
+	emz_tx_take_all(data, pkts);
+#endif
+	k_spin_unlock(&data->tx_ring_lock, key);
+#if defined(CONFIG_ETH_EMACZERO_LITE_TX_ZERO_COPY)
+	emz_tx_unref_all(pkts);
 #endif
 	k_sem_reset(&data->tx_free);
 	for (int i = 0; i < EMZ_TX_BUF_COUNT; i++) {
@@ -871,7 +916,7 @@ static void emz_dma_recover(struct k_work *work)
 	data->rx_dma_configured = false;
 	k_spin_unlock(&data->rx_lock, key);
 
-	/* resets the DMA core, so nothing of the old rings completes after it */
+	/* resets the RX channel, so nothing of the old RX ring completes after it */
 	ret = emz_rx_configure(dev);
 	if (ret != 0) {
 		k_mutex_unlock(&data->tx_lock);
@@ -1092,6 +1137,11 @@ static int emz_init(const struct device *dev)
 	if (!device_is_ready(cfg->dma) || !device_is_ready(cfg->phy)) {
 		LOG_ERR("DMA or PHY device not ready");
 		return -ENODEV;
+	}
+	if (!emz_dma_range_ok(cfg->rx_storage, (size_t)EMZ_RX_BUF_COUNT * EMZ_BUF_SIZE) ||
+	    !emz_dma_range_ok(cfg->tx_storage, (size_t)EMZ_TX_BUF_COUNT * EMZ_BUF_SIZE)) {
+		LOG_ERR("packet buffers above 4 GiB: enable CONFIG_DMA_64BIT");
+		return -EINVAL;
 	}
 
 	ret = net_eth_mac_load(&cfg->mac_cfg, data->mac);

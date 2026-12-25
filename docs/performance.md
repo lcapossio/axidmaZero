@@ -573,6 +573,22 @@ RX channel, 32-bit memory master, byte-wide streams;
 | AMD AXI DMA 7.1, emacZero's configuration (below) | 1,655 | 119 | 3,427 | 2 | 173 MHz |
 | AMD AXI DMA 7.1, the same in direct mode (no scatter-gather) | 1,131 | 98 | 1,773 | 2 | 176 MHz |
 
+`ADDR_BITS` above 32 (one `ADDR_HI` window per channel, ABI 0.9), measured
+against the same day's 32-bit build by the same method (2026-12-22, OOC
+profiles `lite_ring_a40`, `lite_ring_a64` and `lite_direct_a64`):
+
+| Build | LUT | FF | Fmax |
+|---|---|---|---|
+| Ring tier, `ADDR_BITS` 32 (default) | 1,279 | 1,011 | 179 MHz |
+| Ring tier, `ADDR_BITS` 40 | 1,306 | 1,027 | |
+| Ring tier, `ADDR_BITS` 64 | 1,382 | 1,075 | 188 MHz |
+| Direct tier, `ADDR_BITS` 32 (default) | 1,086 | 1,026 | 189 MHz |
+| Direct tier, `ADDR_BITS` 40 | 1,088 | 1,041 | |
+| Direct tier, `ADDR_BITS` 64 | 1,170 | 1,090 | 189 MHz |
+
+The 32-bit rows are identical, post-route, to the core built before
+`ADDR_BITS` existed. The Fmax differences are within placement noise.
+
 Conditions as below. Resources with the clock constrained at 8.0 ns
 (`python fpga/arty_a7/build.py --only ooc --top axidmaz_lite_core`,
 2026-11-20). Fmax is the best of three runs constrained at 5.0, 5.5 and

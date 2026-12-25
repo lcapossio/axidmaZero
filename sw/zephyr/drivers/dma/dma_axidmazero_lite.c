@@ -22,7 +22,9 @@
  *   callback      one per completion, in order, from the interrupt:
  *                 DMA_STATUS_COMPLETE, or -EBADMSG for a bad, truncated or
  *                 aborted packet (the channel keeps running); then -EIO
- *                 once if the channel faulted. dma_axidmazero_lite_last_result()
+ *                 once if the channel faulted, after every completion
+ *                 published before the fault, and nothing more until the
+ *                 next dma_config(). dma_axidmazero_lite_last_result()
  *                 gives the length and flags inside the callback.
  *
  * Cache maintenance of buffers is done here, like the Xilinx driver's
@@ -52,6 +54,9 @@ LOG_MODULE_REGISTER(dma_axidmazero_lite, CONFIG_DMA_LOG_LEVEL);
 #define AXDZ_Z_NUM_CHANNELS 2
 #define AXDZ_Z_TIMEOUT_US   CONFIG_DMA_AXIDMAZERO_LITE_STOP_TIMEOUT_US
 #define AXDZ_Z_RING_BYTES   CONFIG_DMA_AXIDMAZERO_LITE_RING_BYTES
+/* a faulted channel's AXI transactions already offered retire within
+ * memory latency; one that does not answer by then needs a system reset */
+#define AXDZ_Z_FAULT_QUIET_US 100u
 /* entry cookie: call back on its good completion; the last block of its
  * list (DMA_STATUS_COMPLETE, else DMA_STATUS_BLOCK) */
 #define AXDZ_Z_COOKIE_NOTIFY 1u
@@ -139,20 +144,22 @@ static int axdz_z_prepare(uint32_t channel, void *buf, size_t len)
 }
 
 /* an entry the channel would take, and its posted length; touches nothing */
-static int axdz_z_check(struct axdz_z_chan *c, uint32_t channel, uintptr_t addr, size_t size,
+static int axdz_z_check(struct axdz_z_chan *c, uint32_t channel, uint64_t addr, size_t size,
 			uint32_t *len_out)
 {
 	uint32_t len;
 
-	/* as axdz_lite_submit(), which also refuses a null buffer */
-	if (addr == 0 || size == 0 || size > UINT32_MAX) {
+	/* as axdz_lite_submit(), which also refuses a null buffer; an address
+	 * no pointer holds (CONFIG_DMA_64BIT on a 32-bit CPU) is refused, not
+	 * truncated into the low 4 GiB */
+	if (addr == 0 || (uint64_t)(uintptr_t)addr != addr || size == 0 || size > UINT32_MAX) {
 		return -EINVAL;
 	}
 	len = (uint32_t)size;
 	if (channel == AXDZ_LITE_CHAN_RX) {
 		len &= ~3u;             /* RX capacity: whole words */
 	}
-	if (axdz_lite_check(&c->ch, AXDZ_VIRT_TO_DMA((void *)addr), len) != AXDZ_OK) {
+	if (axdz_lite_check(&c->ch, AXDZ_VIRT_TO_DMA((void *)(uintptr_t)addr), len) != AXDZ_OK) {
 		LOG_ERR("channel %u: unsupported buffer %#lx, %u bytes", channel,
 			(unsigned long)addr, len);
 		return -EINVAL;
@@ -183,7 +190,7 @@ static uint32_t axdz_z_chan_cfg(const axdz_lite_dev_t *dev, uint32_t channel)
 }
 
 /* queue one entry; cookie AXDZ_Z_COOKIE_*; called with the lock held */
-static int axdz_z_submit(struct axdz_z_chan *c, uint32_t channel, uintptr_t addr, size_t size,
+static int axdz_z_submit(struct axdz_z_chan *c, uint32_t channel, uint64_t addr, size_t size,
 			 uint32_t cookie)
 {
 	uint32_t len;
@@ -191,17 +198,17 @@ static int axdz_z_submit(struct axdz_z_chan *c, uint32_t channel, uintptr_t addr
 
 	ret = axdz_z_check(c, channel, addr, size, &len);
 	if (ret == 0) {
-		ret = axdz_z_prepare(channel, (void *)addr, len);
+		ret = axdz_z_prepare(channel, (void *)(uintptr_t)addr, len);
 	}
 	if (ret != 0) {
 		return ret;
 	}
-	return axdz_z_errno(axdz_lite_submit(&c->ch, (void *)addr, len, 0u, cookie));
+	return axdz_z_errno(axdz_lite_submit(&c->ch, (void *)(uintptr_t)addr, len, 0u, cookie));
 }
 
-static uintptr_t axdz_z_block_addr(uint32_t channel, const struct dma_block_config *b)
+static uint64_t axdz_z_block_addr(uint32_t channel, const struct dma_block_config *b)
 {
-	return (uintptr_t)(channel == AXDZ_LITE_CHAN_TX ? b->source_address : b->dest_address);
+	return channel == AXDZ_LITE_CHAN_TX ? b->source_address : b->dest_address;
 }
 
 static int axdz_z_validate(uint32_t channel, const struct dma_config *cfg)
@@ -387,7 +394,7 @@ static int axdz_z_reload(const struct device *dev, uint32_t channel, uint32_t sr
 	} else {
 		/* a reload is a one-block list: always called back */
 		ret = axdz_z_submit(&data->chan[channel], channel,
-				    (uintptr_t)(channel == AXDZ_LITE_CHAN_TX ? src : dst), size,
+				    (uint64_t)(channel == AXDZ_LITE_CHAN_TX ? src : dst), size,
 				    AXDZ_Z_COOKIE_NOTIFY | AXDZ_Z_COOKIE_LAST);
 	}
 	k_spin_unlock(&data->lock, key);
@@ -527,65 +534,107 @@ int dma_axidmazero_lite_rx_dropped(const struct device *dev, uint32_t *count)
 	return 0;
 }
 
+/* MEM_QUIET on a faulted channel: every AXI transaction it had offered has
+ * retired, so DONE moves no more (no interrupt cause marks it) */
+static void axdz_z_fault_quiet(const struct axdz_z_data *data, uint32_t channel)
+{
+	mem_addr_t status = data->dev.base + AXDZ_LITE_CHAN_OFFSET(channel) + AXDZ_LITE_CREG_STATUS;
+
+	for (uint32_t us = 0; us < AXDZ_Z_FAULT_QUIET_US; us++) {
+		if ((sys_read32(status) & AXDZ_LITE_STATUS_MEM_QUIET_MASK) != 0u) {
+			return;
+		}
+		k_busy_wait(1);
+	}
+	LOG_ERR("channel %u: no MEM_QUIET %u us after its fault", channel, AXDZ_Z_FAULT_QUIET_US);
+}
+
 /* completions in order, one callback each, the lock dropped around it (a
- * callback may queue the next buffer); then ack, arm, and a fault once */
+ * callback may queue the next buffer); then ack, arm, and a fault once.
+ * A result write offered before the fault may still land and advance DONE
+ * (docs/abi_lite.md section 13): the fault waits for MEM_QUIET and the
+ * completions up to DONE, and nothing is called back after its -EIO. */
 static void axdz_z_service(const struct device *dev, uint32_t channel)
 {
 	struct axdz_z_data *data = dev->data;
 	struct axdz_z_chan *c = &data->chan[channel];
 	axdz_lite_cpl_t cpl;
 	k_spinlock_key_t key;
-	bool report_fault = false;
+	dma_callback_t cb = NULL;
+	void *user_data = NULL;
+	bool report_fault = false, quiet = false, wait_quiet;
 	int rc;
 
-	for (;;) {
-		key = k_spin_lock(&data->lock);
-		if (!c->configured || c->cfg_busy) {
-			(void)axdz_lite_irq_ack(&c->ch);
+	do {
+		for (;;) {
+			bool notify;
+
+			key = k_spin_lock(&data->lock);
+			if (!c->configured || c->cfg_busy) {
+				(void)axdz_lite_irq_ack(&c->ch);
+				k_spin_unlock(&data->lock, key);
+				return;
+			}
+			rc = axdz_lite_poll(&c->ch, &cpl);
+			notify = rc == AXDZ_OK && !c->fault_reported && c->cb != NULL;
+			if (notify) {
+				c->last_bytes = cpl.bytes;
+				c->last_flags = axdz_z_flags(cpl.flags);
+				cb = c->cb;
+				user_data = c->user_data;
+			}
 			k_spin_unlock(&data->lock, key);
-			return;
+			if (rc != AXDZ_OK) {
+				break;
+			}
+			if (!notify) {
+				continue;
+			}
+#ifdef CONFIG_DMA_AXIDMAZERO_LITE_MANUAL_CACHE_COHERENCY
+			if (channel == AXDZ_LITE_CHAN_RX && cpl.bytes != 0u) {
+				sys_cache_data_invd_range((void *)(uintptr_t)cpl.addr, cpl.bytes);
+			}
+#endif
+			/* a flagged packet always; a good one if its block asked */
+			if (cpl.flags != 0u) {
+				cb(dev, user_data, channel, -EBADMSG);
+			} else if ((cpl.cookie & AXDZ_Z_COOKIE_NOTIFY) != 0u) {
+				cb(dev, user_data, channel,
+				   (cpl.cookie & AXDZ_Z_COOKIE_LAST) != 0u ? DMA_STATUS_COMPLETE
+									   : DMA_STATUS_BLOCK);
+			}
 		}
-		rc = axdz_lite_poll(&c->ch, &cpl);
-		if (rc == AXDZ_OK) {
-			c->last_bytes = cpl.bytes;
-			c->last_flags = axdz_z_flags(cpl.flags);
+
+		wait_quiet = false;
+		key = k_spin_lock(&data->lock);
+		if (c->configured && !c->cfg_busy) {
+			(void)axdz_lite_irq_ack(&c->ch);
+			axdz_lite_irq_arm(&c->ch);
+			if (axdz_lite_state(&c->ch) == AXDZ_LITE_QSTATE_FAULT && !c->fault_reported) {
+				if (!quiet) {
+					/* then the completions again, up to the last DONE */
+					wait_quiet = true;
+				} else {
+					axdz_lite_error_t err;
+
+					axdz_lite_error(&c->ch, &err);
+					LOG_ERR("channel %u fault: class %#x resp %u seq %u", channel,
+						err.cls, err.resp, err.seq);
+					c->fault_reported = true;
+					report_fault = !c->error_cb_dis;
+					cb = c->cb;
+					user_data = c->user_data;
+				}
+			}
 		}
 		k_spin_unlock(&data->lock, key);
-		if (rc != AXDZ_OK) {
-			break;
+		if (wait_quiet) {
+			axdz_z_fault_quiet(data, channel);
+			quiet = true;
 		}
-#ifdef CONFIG_DMA_AXIDMAZERO_LITE_MANUAL_CACHE_COHERENCY
-		if (channel == AXDZ_LITE_CHAN_RX && cpl.bytes != 0u) {
-			sys_cache_data_invd_range((void *)(uintptr_t)cpl.addr, cpl.bytes);
-		}
-#endif
-		/* a flagged packet always; a good one if its block asked */
-		if (c->cb != NULL && cpl.flags != 0u) {
-			c->cb(dev, c->user_data, channel, -EBADMSG);
-		} else if (c->cb != NULL && (cpl.cookie & AXDZ_Z_COOKIE_NOTIFY) != 0u) {
-			c->cb(dev, c->user_data, channel,
-			      (cpl.cookie & AXDZ_Z_COOKIE_LAST) != 0u ? DMA_STATUS_COMPLETE
-								      : DMA_STATUS_BLOCK);
-		}
-	}
-
-	key = k_spin_lock(&data->lock);
-	if (c->configured && !c->cfg_busy) {
-		(void)axdz_lite_irq_ack(&c->ch);
-		axdz_lite_irq_arm(&c->ch);
-		if (axdz_lite_state(&c->ch) == AXDZ_LITE_QSTATE_FAULT && !c->fault_reported) {
-			axdz_lite_error_t err;
-
-			axdz_lite_error(&c->ch, &err);
-			LOG_ERR("channel %u fault: class %#x resp %u seq %u", channel, err.cls,
-				err.resp, err.seq);
-			c->fault_reported = true;
-			report_fault = !c->error_cb_dis;
-		}
-	}
-	k_spin_unlock(&data->lock, key);
-	if (report_fault && c->cb != NULL) {
-		c->cb(dev, c->user_data, channel, -EIO);
+	} while (wait_quiet);
+	if (report_fault && cb != NULL) {
+		cb(dev, user_data, channel, -EIO);
 	}
 }
 
@@ -617,6 +666,17 @@ static int axdz_z_init(const struct device *dev)
 		LOG_ERR("rings need %u bytes, DMA_AXIDMAZERO_LITE_RING_BYTES is %u",
 			axdz_lite_ring_bytes(&data->dev), AXDZ_Z_RING_BYTES);
 		return -ENOMEM;
+	}
+	/* the ring tier takes a channel's window from its ring: keep both in
+	 * window 0 with the buffers (a 64-bit target may place RAM higher) */
+	for (uint32_t i = 0; data->dev.ring && i < AXDZ_Z_NUM_CHANNELS; i++) {
+		uint64_t r = AXDZ_VIRT_TO_DMA(cfg->rings[i]);
+
+		if (r > (uint64_t)UINT32_MAX - (AXDZ_Z_RING_BYTES - 1u)) {
+			LOG_ERR("channel %u ring at 0x%08x%08x: not in the low 4 GiB", i,
+				(uint32_t)(r >> 32), (uint32_t)r);
+			return -EINVAL;
+		}
 	}
 #ifdef CONFIG_DMA_AXIDMAZERO_LITE_MANUAL_CACHE_COHERENCY
 	/* cleaning one slot must not write back a neighbour the core owns */

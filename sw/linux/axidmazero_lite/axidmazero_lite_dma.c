@@ -575,6 +575,7 @@ static int axdz_l_probe(struct platform_device *pdev)
 		ret = dev_err_probe(dev, -ENODEV, "no lite core: %d\n", ret);
 		goto err_free;
 	}
+	/* every buffer and ring below 4 GiB: window 0 on an ADDR_HI build */
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
 	if (ret)
 		goto err_free;

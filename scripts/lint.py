@@ -22,6 +22,10 @@ HEADERS = ("axidmazero_abi.vh", "axidmazero_mover.vh", "axidmazero_profiles.vh")
 HARNESS = [ROOT / "fpga" / "arty_a7" / "rtl" / "axidmaz_arty_core.v",
            ROOT / "fpga" / "arty_a7" / "rtl" / "axidmaz_arty_lite_core.v",
            ROOT / "fpga" / "zcu106" / "rtl" / "axidmaz_lite_bd.v"]
+# extra parameter sets linted beyond each module's defaults
+VARIANTS = [("axidmaz_lite_core", ["-GADDR_BITS=40"]),
+            ("axidmaz_lite_core", ["-GADDR_BITS=64", "-GDESCRIPTOR_RING=0"]),
+            ("axidmaz_lite_core", ["-GADDR_BITS=64", "-GOUTSTANDING=2", "-GST_BYTES_LOG2=2"])]
 # emacZero (the submodule) is linted by its own project: its modules are
 # libraries here and their warnings are not ours
 EMAC = ROOT / "emacZero"
@@ -71,14 +75,17 @@ def main() -> int:
     vlt.write_text(EMAC_VLT, encoding="utf-8", newline="\n")
     env = tool_env()
     failed = []
-    for src in [hdr] + rtl + HARNESS:
+    runs = [(src, []) for src in [hdr] + rtl + HARNESS]
+    runs += [(RTL / f"{top}.v", params) for top, params in VARIANTS]
+    for src, params in runs:
         # the other modules as libraries: only the ones a top instantiates are elaborated
         lib = [a for f in rtl if f != src for a in ("-v", str(f))] if src != hdr else []
         if src == HARNESS[1]:
             lib += [str(vlt), f"-I{EMAC / 'rtl'}", *[a for f in emac for a in ("-v", str(f))]]
-        cmd = [verilator, "--lint-only", "-Wall", f"-I{GEN}", f"-I{RTL}", "--top-module", src.stem, str(src), *lib]
+        cmd = [verilator, "--lint-only", "-Wall", f"-I{GEN}", f"-I{RTL}", "--top-module", src.stem, *params,
+               str(src), *lib]
         res = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True)
-        rel = src.relative_to(ROOT).as_posix()
+        rel = src.relative_to(ROOT).as_posix() + (f" {' '.join(params)}" if params else "")
         if res.returncode:
             failed.append(rel)
             print(f"lint: FAIL {rel}\n{res.stdout}{res.stderr}")

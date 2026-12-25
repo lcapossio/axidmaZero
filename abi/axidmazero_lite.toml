@@ -20,6 +20,8 @@ abi_major = 0
 abi_minor = 6
 abi_minor_stream32 = 7    # wide-stream build with the same descriptor format
 abi_minor_tx_user = 8     # build with TX_USER (either stream width): CONTROL.TLAST_TUSER drives TX TUSER[0] on TLAST
+abi_minor_addr_hi = 9     # build with ADDR_BITS above 32 (any stream width, with or without TX_USER): per-channel
+                          # ADDR_HI; from this minor on, features are read from LITE_INFO and BUS_INFO
 impl_rev = 0
 csr_window_bytes = 0x10000
 mgmt_base = 0x0000
@@ -31,7 +33,8 @@ ring_log2_min = 4          # 16 entries
 ring_log2_max = 14         # 16,384 entries: occupancy stays below half the sequence space
 desc_rev = 1
 moderation_unit_ns = 1000  # IRQ_COAL.AGE_US counts in 1 us
-addr_bits = 32
+addr_bits = 32             # default; a build may set ADDR_BITS up to addr_bits_max (BUS_INFO, ADDR_HI)
+addr_bits_max = 64
 mm_bytes_log2 = 2          # 32-bit memory-mapped data
 st_bytes_log2 = 0          # byte-wide streams
 
@@ -76,7 +79,7 @@ values = [
   { name = "ABORTED",          value = 0x03, fault = false, desc = "RX: packet cut by STOP; the prefix taken before STOP was written" },
   { name = "DESC_MALFORMED",   value = 0x10, fault = true,  desc = "zero length / capacity, reserved CONTROL (LEN) bits set, or TLAST_TUSER set where it is not built (RX, or no TX_USER)" },
   { name = "DESC_UNSUPPORTED", value = 0x11, fault = true,  desc = "misaligned address, TX length above MAX_LEN, RX capacity not a multiple of 4 or above RX_CAP_MAX" },
-  { name = "BOUNDS",           value = 0x12, fault = true,  desc = "the buffer (rounded up to whole words) passes the end of the 32-bit address space" },
+  { name = "BOUNDS",           value = 0x12, fault = true,  desc = "the buffer (rounded up to whole words) passes the end of the 32-bit address space (with ADDR_HI: of the channel's 4 GiB window)" },
   { name = "SEQ_ILLEGAL",      value = 0x13, fault = true,  desc = "ring: PROD advanced past the ring capacity or upper bits set" },
   { name = "AXI_RD_PAYLOAD",   value = 0x20, fault = true,  desc = "TX payload read returned SLVERR/DECERR" },
   { name = "AXI_WR_PAYLOAD",   value = 0x21, fault = true,  desc = "RX payload write returned SLVERR/DECERR" },
@@ -118,7 +121,7 @@ name = "VERSION"
 offset = 0x004
 access = "RO"
 reset = "version"
-desc = "ABI and implementation version (0.6 for 8-bit streams, 0.7 for 32-bit streams, 0.8 for either width with TX_USER)"
+desc = "ABI and implementation version (0.6 for 8-bit streams, 0.7 for 32-bit streams, 0.8 for either width with TX_USER, 0.9 for any build with ADDR_BITS above 32)"
 fields = [
   { name = "IMPL_REV",  lsb = 0,  width = 16, desc = "implementation revision" },
   { name = "ABI_MINOR", lsb = 16, width = 8,  desc = "ABI minor" },
@@ -157,12 +160,12 @@ name = "BUS_INFO"
 offset = 0x014
 access = "RO"
 reset = 0x00022020
-desc = "address and data widths (full field positions)"
+desc = "address and data widths (full field positions); the reset value is the default build's (32-bit addresses, 8-bit streams), and each field follows the build"
 fields = [
-  { name = "Q_ADDR_BITS",   lsb = 0,  width = 8, desc = "32" },
-  { name = "P_ADDR_BITS",   lsb = 8,  width = 8, desc = "32" },
+  { name = "Q_ADDR_BITS",   lsb = 0,  width = 8, desc = "AXI address width, 32 to 64 (build parameter ADDR_BITS)" },
+  { name = "P_ADDR_BITS",   lsb = 8,  width = 8, desc = "the same as Q_ADDR_BITS" },
   { name = "MM_BYTES_LOG2", lsb = 16, width = 8, desc = "2: 32-bit memory-mapped data" },
-  { name = "ST_BYTES_LOG2", lsb = 24, width = 8, desc = "0: 8-bit streams (ABI 0.6, or 0.8 with TX_USER); 2: 32-bit streams (ABI 0.7, or 0.8 with TX_USER)" },
+  { name = "ST_BYTES_LOG2", lsb = 24, width = 8, desc = "0: 8-bit streams (ABI 0.6, or 0.8 with TX_USER); 2: 32-bit streams (ABI 0.7, or 0.8 with TX_USER); either is ABI 0.9 with ADDR_BITS above 32" },
 ]
 
 [[mgmt.reg]]
@@ -197,6 +200,7 @@ fields = [
   { name = "TX_SLOTS",        lsb = 21, width = 2, desc = "TX packet buffer slots (1 or 2)" },
   { name = "DIRECT_DEPTH",    lsb = 23, width = 2, desc = "direct tier: transfers per channel (1); 0 in the ring tier" },
   { name = "TX_USER",         lsb = 25, width = 1, desc = "1: TX CONTROL (LEN) bit TLAST_TUSER drives TUSER[0] on the TLAST beat (build parameter TX_USER)" },
+  { name = "ADDR_HI",         lsb = 26, width = 1, desc = "1: each channel has ADDR_HI, the address bits above 31 (build parameter ADDR_BITS above 32)" },
 ]
 
 [[mgmt.reg]]
@@ -427,6 +431,15 @@ desc = "channel configuration"
 fields = [
   { name = "DROP_NORES", lsb = 0, width = 1, desc = "RX: drop whole packets that find no submission (else backpressure); TX: reads 0" },
 ]
+
+[[chan.reg]]
+name = "ADDR_HI"
+offset = 0x38
+tier = "both"
+access = "RWS"
+reset = 0
+needs = "ADDR_HI"
+desc = "address bits ADDR_BITS-1:32 of every AXI access of the channel (ring, descriptors, buffers, RESULT); bits at and above ADDR_BITS - 32 read 0 and ignore writes; 0 after rst_n or an accepted RESET, kept by a RESET refused in DISABLED, so a driver taking over a channel writes it"
 
 [[chan.reg]]
 name = "RESULT_BYTES"

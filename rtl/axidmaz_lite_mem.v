@@ -4,8 +4,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Merges the TX (requester 0) and RX (requester 1) engines onto one AXI4
-// master with 32-bit addresses and data (docs/abi_lite.md sections 10 and
-// 14): OUTSTANDING read bursts and OUTSTANDING write bursts in flight
+// master with 32-bit data and ADDR_BITS-bit addresses (docs/abi_lite.md
+// sections 10 and 14): OUTSTANDING read bursts and OUTSTANDING write bursts in flight
 // (1, 2 or 4), each owned by one requester from its request to its last
 // R beat / its B response.
 //
@@ -35,14 +35,15 @@
 `timescale 1ns / 1ps
 
 module axidmaz_lite_mem #(
-    parameter integer OUTSTANDING = 1
+    parameter integer OUTSTANDING = 1,
+    parameter integer ADDR_BITS   = 32        // each requester's address, ADDR_HI above bit 31
 ) (
     input  wire        clk,
     input  wire        rst_n,
 
     // read requesters (0 TX, 1 RX)
     input  wire [1:0]  rq,
-    input  wire [63:0] rq_addr,           // {RX, TX}
+    input  wire [2*ADDR_BITS-1:0] rq_addr, // {RX, TX}
     input  wire [15:0] rq_len,            // beats - 1, {RX, TX}
     output wire [1:0]  rq_ack,
     output wire [1:0]  r_beat,            // an R beat for this requester
@@ -52,7 +53,7 @@ module axidmaz_lite_mem #(
 
     // write requesters
     input  wire [1:0]  wq,
-    input  wire [63:0] wq_addr,
+    input  wire [2*ADDR_BITS-1:0] wq_addr,
     input  wire [15:0] wq_len,
     output wire [1:0]  wq_ack,
     input  wire [1:0]  w_valid,
@@ -63,7 +64,7 @@ module axidmaz_lite_mem #(
     output wire [1:0]  b_done,            // the B response for this requester
     output wire [1:0]  b_resp,
 
-    output wire [31:0] m_axi_araddr,
+    output wire [ADDR_BITS-1:0] m_axi_araddr,
     output wire [7:0]  m_axi_arlen,
     output wire [2:0]  m_axi_arsize,
     output wire [1:0]  m_axi_arburst,
@@ -79,7 +80,7 @@ module axidmaz_lite_mem #(
     input  wire        m_axi_rvalid,
     output wire        m_axi_rready,
 
-    output wire [31:0] m_axi_awaddr,
+    output wire [ADDR_BITS-1:0] m_axi_awaddr,
     output wire [7:0]  m_axi_awlen,
     output wire [2:0]  m_axi_awsize,
     output wire [1:0]  m_axi_awburst,
@@ -135,7 +136,7 @@ module axidmaz_lite_mem #(
     end
 
     assign m_axi_arvalid = r_busy && !r_sent && rq[r_own];
-    assign m_axi_araddr  = r_own ? rq_addr[63:32] : rq_addr[31:0];
+    assign m_axi_araddr  = r_own ? rq_addr[2*ADDR_BITS-1:ADDR_BITS] : rq_addr[ADDR_BITS-1:0];
     assign m_axi_arlen   = r_own ? rq_len[15:8] : rq_len[7:0];
     assign rq_ack        = {2{m_axi_arvalid && m_axi_arready}} & {r_own, !r_own};
     assign r_beat        = {2{m_axi_rvalid}} & {r_own, !r_own};
@@ -171,7 +172,7 @@ module axidmaz_lite_mem #(
     end
 
     assign m_axi_awvalid = w_busy && !w_sent && wq[w_own];
-    assign m_axi_awaddr  = w_own ? wq_addr[63:32] : wq_addr[31:0];
+    assign m_axi_awaddr  = w_own ? wq_addr[2*ADDR_BITS-1:ADDR_BITS] : wq_addr[ADDR_BITS-1:0];
     assign m_axi_awlen   = w_own ? wq_len[15:8] : wq_len[7:0];
     assign wq_ack        = {2{m_axi_awvalid && m_axi_awready}} & {w_own, !w_own};
     assign m_axi_wvalid  = w_busy && w_valid[w_own];
@@ -235,7 +236,7 @@ module axidmaz_lite_mem #(
     end
 
     assign m_axi_arvalid = a_pend ? rq[a_own] : r_new;
-    assign m_axi_araddr  = r_own ? rq_addr[63:32] : rq_addr[31:0];
+    assign m_axi_araddr  = r_own ? rq_addr[2*ADDR_BITS-1:ADDR_BITS] : rq_addr[ADDR_BITS-1:0];
     assign m_axi_arlen   = r_own ? rq_len[15:8] : rq_len[7:0];
     assign rq_ack        = {2{ar_hs}} & {r_own, !r_own};
     assign r_beat        = {2{m_axi_rvalid}} & {r_head, !r_head};
@@ -300,7 +301,7 @@ module axidmaz_lite_mem #(
     end
 
     assign m_axi_awvalid = g_pend && wq[g_own];
-    assign m_axi_awaddr  = g_own ? wq_addr[63:32] : wq_addr[31:0];
+    assign m_axi_awaddr  = g_own ? wq_addr[2*ADDR_BITS-1:ADDR_BITS] : wq_addr[ADDR_BITS-1:0];
     assign m_axi_awlen   = g_own ? wq_len[15:8] : wq_len[7:0];
     assign wq_ack        = {2{aw_hs}} & {g_own, !g_own};
     assign m_axi_wvalid  = d_have && w_valid[d_own];

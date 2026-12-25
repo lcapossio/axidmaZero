@@ -28,7 +28,8 @@ entity axidmaz_lite_chan is
         RING_LOG2        : integer := 8;
         DESC_STRIDE_LOG2 : integer := 6;
         RX_DROP          : integer := 0;
-        TX_USER          : integer := 0      -- TX: LEN.TLAST_TUSER is built
+        TX_USER          : integer := 0;     -- TX: LEN.TLAST_TUSER is built
+        ADDR_BITS        : integer := 32     -- above 32: ADDR_HI holds bits ADDR_BITS-1:32
     );
     port (
         clk           : in  std_logic;
@@ -50,6 +51,7 @@ entity axidmaz_lite_chan is
         flt_st        : out std_logic;       -- FAULT, or SEQ_ILLEGAL being taken
         ch_rst        : out std_logic;       -- accepted RESET (one clock)
         ring_base     : out std_logic_vector(31 downto 0);
+        addr_hi       : out std_logic_vector(sel_int(ADDR_BITS > 32, ADDR_BITS - 33, 0) downto 0);  -- ADDR_HI (0 when ADDR_BITS = 32)
         prod          : out std_logic_vector(15 downto 0);
         cfg_drop      : out std_logic;       -- RX: CFG.DROP_NORES, outside DISABLED and FAULT
         done_seq      : out std_logic_vector(15 downto 0);  -- DONE
@@ -109,6 +111,7 @@ architecture rtl of axidmaz_lite_chan is
     constant HAS_TXU  : boolean := (IS_RX = 0) and (TX_USER /= 0);
 
     signal state     : std_logic_vector(2 downto 0);
+    signal ahi_rd    : std_logic_vector(31 downto 0);  -- ADDR_HI read value
     signal done      : unsigned(15 downto 0);
     signal irq_st, irq_mask : std_logic_vector(4 downto 0);
     signal coal      : std_logic_vector(15 downto 0);
@@ -155,6 +158,8 @@ architecture rtl of axidmaz_lite_chan is
 
 begin
 
+    assert not (ADDR_BITS < 32 or ADDR_BITS > AXDZ_LITE_ADDR_BITS_MAX)
+        report "ADDR_BITS must be 32 to 64" severity failure;
     assert not (RING /= 0 and (RING_LOG2 < AXDZ_LITE_RING_LOG2_MIN or RING_LOG2 > AXDZ_LITE_RING_LOG2_MAX))
         report "RING_LOG2 out of the lite ring range" severity failure;
     -- the PROD legality check below relies on 2 * ENTRIES < 2^16 (the
@@ -498,6 +503,8 @@ begin
             else
                 rd_data <= x"0000" & r_bytes;
             end if;
+        elsif rd_addr = AXDZ_LITE_CREG_ADDR_HI(5 downto 0) then
+            rd_data <= ahi_rd;                 -- 0 without ADDR_HI
         else
             rd_data <= (others => '0');
         end if;
@@ -534,6 +541,38 @@ begin
         end process;
     end block b_inv;
     -- pragma translate_on
+
+    -- ADDR_HI: RWS in both tiers, so the window cannot move under work the
+    -- channel has admitted (DISABLED only; an accepted RESET clears it).
+    -- Only bits below ADDR_BITS - 32 are built.
+    g_addr_hi : if ADDR_BITS > 32 generate
+        constant AMASK : std_logic_vector(31 downto 0) :=
+            std_logic_vector(shift_right(to_unsigned(0, 32) - 1, 64 - ADDR_BITS));
+        signal ahi   : std_logic_vector(31 downto 0);
+        signal bm    : std_logic_vector(31 downto 0);
+        signal w_ahi : std_logic;
+    begin
+        w_ahi <= wr_en and b2sl(wr_addr = AXDZ_LITE_CREG_ADDR_HI(5 downto 0));
+        g_bm : for i in 0 to 3 generate
+            bm(8*i+7 downto 8*i) <= (others => wr_strb(i));
+        end generate g_bm;
+        process (clk) is
+        begin
+            if rising_edge(clk) then
+                if rst_n = '0' or ch_rst = '1' then
+                    ahi <= (others => '0');
+                elsif w_ahi = '1' and state = S_DIS then
+                    ahi <= ((ahi and not bm) or (wr_data and bm)) and AMASK;
+                end if;
+            end if;
+        end process;
+        addr_hi <= ahi(ADDR_BITS-33 downto 0);
+        ahi_rd  <= ahi;
+    end generate g_addr_hi;
+    g_no_addr_hi : if ADDR_BITS <= 32 generate
+        addr_hi <= (others => '0');
+        ahi_rd  <= (others => '0');
+    end generate g_no_addr_hi;
 
     -- LEN.TLAST_TUSER: a register only on a TX channel with TX_USER
     g_tlast_tuser : if HAS_TXU generate

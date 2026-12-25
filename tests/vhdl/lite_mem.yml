@@ -36,6 +36,9 @@ formal:
         - {OUTSTANDING: 1}
         - {OUTSTANDING: 2}
         - {OUTSTANDING: 4}
+        - {OUTSTANDING: 1, ADDR_BITS: 40}
+        - {OUTSTANDING: 2, ADDR_BITS: 64}
+        - {OUTSTANDING: 4, ADDR_BITS: 64}
 
 synth:
   enabled: true
@@ -45,3 +48,4 @@ synth:
   param_sets:
     - {OUTSTANDING: 1}
     - {OUTSTANDING: 4}
+    - {OUTSTANDING: 4, ADDR_BITS: 64}
