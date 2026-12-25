@@ -82,6 +82,7 @@ typedef struct axdz_lite_chan {
     uint32_t  done_seen;     /* DONE as last read */
     uint32_t  window;        /* device address bits 63:32 of every access (ADDR_HI;
                               * 0 without it): the ring's, or axdz_lite_set_window() */
+    uint32_t  live;          /* configured since chan_init() or the last RESET */
     /* direct tier: the one outstanding transfer */
     uint32_t  d_cookie;
     uint32_t  d_addr;
@@ -180,7 +181,9 @@ uint32_t axdz_lite_space(const axdz_lite_chan_t *ch);
  * AXDZ_LITE_SUBMIT_TLAST_TUSER. Accepted in CONFIGURED,
  * RUNNING and QUIESCENT. An entry the core would fault on is refused with
  * AXDZ_E_INVAL instead. Ring tier: written to the ring, posted by
- * axdz_lite_doorbell(). Direct tier: submitted at once (the LEN write). */
+ * axdz_lite_doorbell(). Direct tier: submitted at once (the LEN write).
+ * AXDZ_E_STATE, touching nothing, before the first configure and from a
+ * RESET to the next configure. */
 int  axdz_lite_submit(axdz_lite_chan_t *ch, void *buf, uint32_t len, uint32_t flags, uint32_t cookie);
 /* The same with the buffer's device address (Linux: a mapped dma_addr_t);
  * the completion's addr is this address. */
@@ -192,7 +195,8 @@ int  axdz_lite_check(const axdz_lite_chan_t *ch, uint64_t addr, uint32_t len);
  * RUNNING or QUIESCENT; otherwise AXDZ_E_STATE (STOPPING: call again once
  * QUIESCENT) or AXDZ_E_FAULT, and the entries stay unposted. No-op direct. */
 int  axdz_lite_doorbell(axdz_lite_chan_t *ch);
-/* The next completion, in order; AXDZ_E_EMPTY if none. */
+/* The next completion, in order; AXDZ_E_EMPTY if none, and always from a
+ * RESET to the next configure (the remaining entries are reclaimed). */
 int  axdz_lite_poll(axdz_lite_chan_t *ch, axdz_lite_cpl_t *out);
 
 /* --- interrupts --------------------------------------------------------- */

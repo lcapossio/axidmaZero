@@ -581,6 +581,8 @@ const uint8_t GUARD = 0xA5;
 const uint32_t RES_FLAGS = AXDZ_LITE_DESC_RESULT_BAD_MASK | AXDZ_LITE_DESC_RESULT_TRUNCATED_MASK
                            | AXDZ_LITE_DESC_RESULT_ABORTED_MASK;
 
+void check_refused_after_reset(axdz_lite_chan_t &ch, void *ring, uint8_t *buf, uint32_t len);
+
 // TX client: one buffer per ring slot, buffers 8 KiB apart, odd ones
 // starting 600 bytes before a 4 KiB boundary (packets cross it).
 struct TxApp {
@@ -678,6 +680,7 @@ struct TxApp {
             n++;
         }
         CHECK(inflight.empty(), "TX: %zu entries neither completed nor reclaimed", inflight.size());
+        check_refused_after_reset(ch, ring, bufs[0], 60);
         return n;
     }
 };
@@ -801,6 +804,8 @@ struct RxApp {
             subs.pop_front();
         }
         CHECK(subs.empty(), "RX: %zu entries neither completed nor reclaimed", subs.size());
+        alloc();
+        check_refused_after_reset(ch, ring, areas[0] + 64, 64);
     }
 };
 
@@ -810,7 +815,36 @@ template <class App> int reset_chan(App &a, uint32_t timeout_us)
     int rc;
     while ((rc = axdz_lite_reset(&a.ch, timeout_us)) == AXDZ_E_PENDING)
         a.drain();
+    if (rc == AXDZ_OK) {
+        // DONE is 0 now, which is no completion (it would read as one
+        // after consumed 0xFFFF): nothing until the next configure
+        axdz_lite_cpl_t c;
+        CHECK(axdz_lite_poll(&a.ch, &c) == AXDZ_E_EMPTY, "poll after RESET");
+    }
     return rc;
+}
+
+// After a RESET and its reclaim, until the next configure: a submission is
+// refused and the old ring is not touched (the caller may have reused it)
+void check_refused_after_reset(axdz_lite_chan_t &ch, void *ring, uint8_t *buf, uint32_t len)
+{
+    std::vector<uint8_t> before;
+    if (dev.ring) before.assign((uint8_t *)ring, (uint8_t *)ring + axdz_lite_ring_bytes(&dev));
+    uint32_t prod = ch.prod;
+    CHECK(axdz_lite_submit(&ch, buf, len, 0, 0) == AXDZ_E_STATE, "submit after RESET");
+    CHECK(ch.prod == prod, "submit after RESET queued an entry");
+    if (dev.ring)
+        CHECK(std::memcmp(before.data(), ring, before.size()) == 0, "submit after RESET wrote the old ring");
+    axdz_lite_cpl_t c;
+    CHECK(axdz_lite_poll(&ch, &c) == AXDZ_E_EMPTY, "poll after RESET and reclaim");
+    // what a RESET leaves at the sequence wrap (65535 consumed, one entry
+    // posted in QUIESCENT, never enabled): DONE 0 is one past consumed
+    axdz_lite_chan_t saved = ch;
+    ch.consumed = ch.done_seen = 0xFFFFu;
+    ch.posted = ch.prod = 0u;
+    CHECK(creg(ch, AXDZ_LITE_CREG_DONE) == 0u, "DONE after RESET");
+    CHECK(axdz_lite_poll(&ch, &c) == AXDZ_E_EMPTY, "poll after a RESET at the sequence wrap");
+    ch = saved;
 }
 
 #ifndef COSIM_EMAC

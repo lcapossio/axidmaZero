@@ -272,6 +272,7 @@ int axdz_lite_configure_dma(axdz_lite_chan_t *ch, void *ring, uint64_t base, uin
     ch->ring = (uint8_t *)ring;
     ch->window = window;
     c_forget(ch);
+    ch->live = 1u;
     return AXDZ_OK;
 }
 
@@ -326,6 +327,7 @@ int axdz_lite_reset(axdz_lite_chan_t *ch, uint32_t timeout_us)
 
     switch (st) {
     case AXDZ_LITE_QSTATE_DISABLED:
+        ch->live = 0u;
         return AXDZ_OK;
     case AXDZ_LITE_QSTATE_CONFIGURED:
     case AXDZ_LITE_QSTATE_QUIESCENT:
@@ -352,8 +354,13 @@ int axdz_lite_reset(axdz_lite_chan_t *ch, uint32_t timeout_us)
     }
     /* Entries from consumed to prod are back with software, without
      * results: axdz_lite_reclaim() returns them before the next configure
-     * (posted still tells which ones hardware had). */
+     * (posted still tells which ones hardware had). The ring, window and
+     * sequences stay for it, but the channel takes nothing more: DONE is 0
+     * now, which poll() must not read as a completion (it would be one
+     * whenever consumed is 0xFFFF), and a submission would land in the old
+     * ring. */
     ch->done_seen = ch->consumed;
+    ch->live = 0u;
     return AXDZ_OK;
 }
 
@@ -381,6 +388,7 @@ int axdz_lite_adopt(axdz_lite_chan_t *ch, uint32_t timeout_us)
     if (rc == AXDZ_OK) {
         ch->ring = 0;
         c_forget(ch);
+        ch->live = 0u;
     }
     return rc;
 }
@@ -476,7 +484,8 @@ int axdz_lite_submit_dma(axdz_lite_chan_t *ch, uint64_t addr, uint32_t len, uint
         return AXDZ_E_INVAL;
     if (!entry_ok(ch, addr, len))
         return AXDZ_E_INVAL;
-    if (ch->dev->ring && ch->ring == 0)
+    /* not configured since chan_init() or the last RESET */
+    if (!ch->live)
         return AXDZ_E_STATE;
     if (axdz_lite_space(ch) == 0u)
         return AXDZ_E_FULL;
@@ -514,6 +523,8 @@ int axdz_lite_doorbell(axdz_lite_chan_t *ch)
 
     if (!ch->dev->ring || ch->posted == ch->prod)
         return AXDZ_OK;
+    if (!ch->live)
+        return AXDZ_E_STATE;
     /* a PROD write in another state is ignored with CMD_ERR: the entries
      * stay unposted for a later doorbell */
     st = state_of(c_status(ch));
@@ -533,6 +544,9 @@ int axdz_lite_poll(axdz_lite_chan_t *ch, axdz_lite_cpl_t *out)
 {
     const axdz_lite_dev_t *dev = ch->dev;
 
+    /* after a RESET, until the next configure: nothing completes */
+    if (!ch->live)
+        return AXDZ_E_EMPTY;
     if (ch->done_seen == ch->consumed) {
         uint32_t done = rd32(CREG(ch, AXDZ_LITE_CREG_DONE)) & AXDZ_LITE_DONE_SEQ_MASK;
         if (done == ch->consumed)

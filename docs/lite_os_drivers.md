@@ -77,7 +77,10 @@ API behavior, as a Xilinx AXI DMA client sees it:
   arms the interrupt.
 - **`dma_stop()`:** requests STOP and returns. `get_status().busy` stays
   set until the channel is quiescent, as the AXI DMA's does until it
-  halts.
+  halts. Completions the channel published before then may still be
+  called back, late with interrupt moderation, until `dma_config()`
+  resets the channel: each channel is reset by its own `dma_config()`
+  only, never by the other's.
 - **`get_status().busy`** is also set on a faulted channel until its
   outstanding AXI transactions have retired (STATUS.MEM_QUIET, and
   STREAM_QUIET for TX). A client that waits for `!busy` before taking its
@@ -91,8 +94,12 @@ API behavior, as a Xilinx AXI DMA client sees it:
   - `-EBADMSG` when the completion has BAD, TRUNCATED or ABORTED set,
     for any block.
     The channel keeps running and the buffer is the caller's again.
-  - `-EIO` once, after the completions before it, when the channel
-    faults. The channel then needs `dma_stop()` and `dma_config()`.
+  - `-EIO` once, when the channel faults, after every completion
+    published before it. A result write already offered at the fault
+    may still land and advance DONE, so the interrupt waits for
+    MEM_QUIET (up to 100 µs) and takes the completions up to DONE
+    first. Nothing is called back after it until `dma_config()`. The
+    channel then needs `dma_stop()` and `dma_config()`.
 - **`dma_axidmazero_lite_last_result()`:** called from the callback, it
   gives the bytes and flags of that completion. It replaces
   `dma_xilinx_axi_dma_last_received_frame_length()`.
@@ -229,6 +236,12 @@ beside a tree that still has the original.
      its completions. Check its return: if the reset fails, the buffers
      are not safe to reuse.
    - `emz_dma_recover()` already takes back every posted buffer itself.
+   - It rebuilds RX at once but leaves TX for the next send's
+     `dma_config()`. Until then the stopped TX channel may still call
+     back completions of the old ring, which must not count against the
+     new ring's slots. The in-tree client
+     (`sw/zephyr/drivers/ethernet/eth_emaczero_lite.c`) keeps them off
+     with `tx_ring_live`.
 9. **Hardware wrappers:**
    - The RX error gate in front of S2MM can go: the core reports BAD per
      packet.
